@@ -41,6 +41,34 @@ For the same replay over WebSocket, connect to `ws://127.0.0.1:7474/ws` and send
 
 Both transports send `ready` and then the original `E42` payload. A WebSocket wraps it as `{"type":"status","topic":"status","task_id":"T7","data":{...}}`. A terminal event ends that task’s subscription. Other subscriptions on the socket continue. Resuming from the latest retained event written by atomic task completion returns `ready` and ends the subscription without repeating the result. Clients can read latest status to recover the terminal result. A browser SSE client should close its EventSource after a terminal event or an explicit gap.
 
+### Send feedback to a running task
+
+On the same WebSocket that watches the task's status, send a `send_control` command using the service's work, status, and feedback topics. Use three distinct topics and keep the entire WebSocket message within 8 KiB.
+
+```json
+{
+  "op": "send_control",
+  "task_topic": "translation.tasks",
+  "status_topic": "translation.status",
+  "control_topic": "translation.feedback",
+  "task_id": "T7",
+  "feedback_id": "F1",
+  "payload": {"glossary": {"book": "livre"}}
+}
+```
+
+After recording the feedback durably, Spooltail sends a `control_accepted` receipt. Feed events can arrive before or after this reply. The `data` field includes `partition` for a nonzero partition.
+
+```json
+{"type":"control_accepted","topic":"translation.feedback","task_id":"T7","feedback_id":"F1","data":{"offset":42}}
+```
+
+The worker reads the feedback topic for `T7` through `Subscribe` or history using its existing transport. Each record holds `task_id`, `event_id` (the `feedback_id`), and `payload`. A replacement worker can resume after the last applied event ID. The service defines how to apply feedback and can report an applied or rejected outcome containing the same feedback ID through its normal status feed.
+
+Retry the same command if the connection drops before the receipt arrives. The same ID and payload return the original position, including after completion while the work record and receipt remain available. Changing the payload for that ID or sending new feedback after a retained terminal status returns a WebSocket `error` with `status: 409`. An unknown task on the supplied work topic returns `404`. Errors for parsed feedback commands echo the control topic, task ID, and feedback ID.
+
+For browser writes, the WebSocket upgrade's `Origin` authority must match its `Host` header. Native clients can connect without an `Origin` header. The listener uses the same trusted deployment boundary as the broker's HTTP append API. Deployments exposing the WebSocket to end users should authenticate them and enforce task and topic access at their gateway.
+
 ### Run the broker in Docker
 
 Build the broker image from this checkout and use a named volume for its journal and SQLite index.
@@ -114,7 +142,7 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `GET /topics/{topic}/tasks/{task}/history?after=E41` | Return up to 64 retained records in order. For the next page, pass the last record’s event ID. An empty array means caught up. |
 | `GET /topics/{topic}/tasks/{task}/events` | SSE, with an exclusive `Last-Event-ID` cursor or an initial `?after=` value. The header takes precedence. |
 | `POST /topics/{work_topic}/tasks/{task}/cancel` | Send `{"status_topic":"status","cancel_topic":"control"}`. Returns HTTP 202 and the durable cancellation intent offset. |
-| `GET /ws` | WebSocket upgrade. Send `subscribe` or `unsubscribe` with a topic and task. Up to 32 task subscriptions per socket. |
+| `GET /ws` | WebSocket upgrade. Send `subscribe` or `unsubscribe` for up to 32 task subscriptions per socket. Send `send_control` to record durable feedback for a task. |
 | `GET /topics/{topic}/streams/{group}/next` | Read one record after this group’s durable checkpoint. Returns JSON `null` when caught up. |
 | `POST /topics/{topic}/streams/{group}/commit` | Send `{"offset":42}` after processing. Advances through consecutive records of this topic. |
 | `POST /topics/{topic}/work/{group}/claim` | Send `{"lease_ms":30000}`. Returns `{record,generation,lease_until_ms}` or JSON `null`. |

@@ -66,9 +66,13 @@ class Broker:
         )
         return urlopen(req, timeout=10)
 
-    def ws(self):
+    def ws(self, *, origin=None):
         return connect(
-            f"ws://{self.address}/ws", open_timeout=5, close_timeout=1, proxy=None
+            f"ws://{self.address}/ws",
+            origin=origin,
+            open_timeout=5,
+            close_timeout=1,
+            proxy=None,
         )
 
     def publish(self, task, eid, topic="status", **fields):
@@ -528,6 +532,101 @@ def cancellation_requests(broker, *, background_index=False):
     assert outcomes[0] == outcomes[1]
     if outcomes[0] is not None:
         assert outcomes[0]["offset"] < finished["offset"]
+
+
+def websocket_control(broker):
+    broker.start()
+    task = "translation"
+    task_topic, status_topic, control_topic = (
+        "translation.tasks",
+        "translation.status",
+        "translation.feedback",
+    )
+    command = {
+        "op": "send_control",
+        "task_id": task,
+        "task_topic": task_topic,
+        "status_topic": status_topic,
+        "control_topic": control_topic,
+        "feedback_id": "glossary-1",
+        "payload": {"glossary": {"book": "livre"}},
+    }
+    history = f"/topics/{control_topic}/tasks/{task}/history"
+    work = f"/topics/{task_topic}/work/workers"
+
+    def expect_error(ws, request, code):
+        ws.send(json.dumps(request))
+        reply = ws_event(ws)
+        assert reply["type"] == "error" and reply["status"] == code, reply
+        assert (reply["topic"], reply["task_id"], reply["feedback_id"]) == (
+            request["control_topic"], request["task_id"], request["feedback_id"]
+        )
+
+    with broker.ws() as client:
+        expect_error(client, command, 404)
+        broker.publish(task, "submitted", task_topic)
+        lease = broker.request(work + "/claim", {"lease_ms": 30_000})
+        assert lease is not None
+        expect_error(client, command | {"control_topic": status_topic}, 400)
+        expect_error(client, command | {"payload": []}, 400)
+        expect_error(client, command | {"task_topic": "unrelated.tasks"}, 404)
+
+    with broker.ws(origin="https://unrelated.example") as foreign:
+        subscribe(foreign, task, topic=status_topic)
+        assert ws_event(foreign)["type"] == "ready"
+        expect_error(foreign, command, 403)
+    assert broker.request(history) == []
+
+    with broker.ws(origin=f"http://{broker.address}") as client, broker.ws() as worker:
+        subscribe(client, task, topic=status_topic)
+        subscribe(worker, task, topic=control_topic)
+        assert ws_event(client)["type"] == ws_event(worker)["type"] == "ready"
+        client.send(json.dumps(command))
+        event = {
+            "task_id": task,
+            "event_id": command["feedback_id"],
+            "payload": command["payload"],
+        }
+        assert ws_event(worker) == {
+            "type": "status", "topic": control_topic, "task_id": task, "data": event
+        }
+        broker.publish(task, "applied", status_topic, feedback_id=event["event_id"])
+        replies = {reply["type"]: reply for reply in (ws_event(client), ws_event(client))}
+        assert replies["status"]["data"]["feedback_id"] == event["event_id"]
+        receipt = replies["control_accepted"]
+        position = receipt["data"]
+        assert position["offset"] > lease["record"]["offset"]
+        assert {key: value for key, value in receipt.items() if key != "data"} == {
+            "type": "control_accepted",
+            "topic": control_topic,
+            "task_id": task,
+            "feedback_id": event["event_id"],
+        }
+
+    broker.kill()
+    broker.start()
+    assert broker.request(history) == [position | {"event": event}]
+    with broker.ws() as client, broker.ws() as replacement:
+        second = command | {"feedback_id": "glossary-2"}
+        client.send(json.dumps(second))
+        assert ws_event(client)["type"] == "control_accepted"
+        subscribe(replacement, task, event["event_id"], topic=control_topic)
+        assert ws_event(replacement)["type"] == "ready"
+        assert ws_event(replacement)["data"] == event | {"event_id": "glossary-2"}
+        broker.request(
+            work + "/complete",
+            {
+                "offset": lease["record"]["offset"],
+                "generation": lease["generation"],
+                "status_topic": status_topic,
+                "event": {"task_id": task, "event_id": "finished", "status": "completed"},
+            },
+        )
+        client.send(json.dumps(command))
+        assert ws_event(client) == receipt
+        expect_error(client, command | {"payload": {"glossary": {}}}, 409)
+        expect_error(client, command | {"feedback_id": "too-late"}, 409)
+    assert len(broker.request(history)) == 2
 
 
 def crash_during_completion(broker):
@@ -1060,6 +1159,14 @@ if __name__ == "__main__":
         broker = Broker(args.binary.resolve(), Path(path))
         try:
             document_summary_streams(broker)
+        finally:
+            broker.kill()
+
+    with tempfile.TemporaryDirectory() as path:
+        broker = Broker(args.binary.resolve(), Path(path))
+        try:
+            websocket_control(broker)
+            print("PASS: WebSocket control delivery, retries, and replay after restart")
         finally:
             broker.kill()
 
