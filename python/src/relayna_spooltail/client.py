@@ -29,6 +29,10 @@ class StaleLeaseError(ConflictError):
     """The broker has no active lease matching this operation."""
 
 
+class FeedbackPendingError(ConflictError):
+    """Resolve newer feedback before trying to seal the task again."""
+
+
 class CursorGapError(SpooltailError):
     """The requested resume cursor is unavailable."""
 
@@ -215,7 +219,7 @@ def _translate_cursor_gap(after: str | None) -> Iterator[None]:
 
 
 @contextmanager
-def _translate_conflict(stale_detail: str | None = None) -> Iterator[None]:
+def _translate_conflict(stale_detail: str | None = None, *, cursor: str | None = None) -> Iterator[None]:
     try:
         yield
     except grpc.aio.AioRpcError as error:
@@ -226,6 +230,12 @@ def _translate_conflict(stale_detail: str | None = None) -> Iterator[None]:
         detail = error.details()
         if stale_detail is not None and detail == stale_detail:
             raise StaleLeaseError(detail) from error
+        metadata = dict(error.trailing_metadata() or ())
+        if metadata.get("spooltail-conflict") == "feedback-pending":
+            raise FeedbackPendingError(detail) from error
+        if metadata.get("spooltail-conflict") == "cursor-gap":
+            earliest = metadata.get("spooltail-earliest-event-id-bin")
+            raise CursorGapError(cursor, earliest.decode("utf-8") if earliest is not None else None) from error
         raise ConflictError(detail) from error
 
 
@@ -485,8 +495,30 @@ class SpooltailClient:
         with _translate_conflict():
             await self._stub.RedriveDeadLetter(request, timeout=self._timeout)
 
+    async def seal_feedback(
+        self, lease: Lease, status_topic: str, control_topic: str, *, after: str | None = None
+    ) -> str:
+        """Close feedback at the last resolved event and return a durable finalization ID."""
+        request = wire.SealFeedbackRequest(
+            topic=lease.topic,
+            group=lease.group,
+            offset=lease.record.offset,
+            generation=lease.generation,
+            status_topic=status_topic,
+            control_topic=control_topic,
+            after=after,
+        )
+        with _translate_conflict("no active matching lease for this task", cursor=after):
+            response = await self._stub.SealFeedback(request, timeout=self._timeout)
+        return response.finalization_id
+
     async def complete(
-        self, lease: Lease, status_topic: str, event: Mapping[str, Any]
+        self,
+        lease: Lease,
+        status_topic: str,
+        event: Mapping[str, Any],
+        *,
+        finalization_id: str | None = None,
     ) -> int:
         """Atomically acknowledge a lease and publish its task's terminal status."""
         request = wire.CompleteRequest(
@@ -495,6 +527,7 @@ class SpooltailClient:
             offset=lease.record.offset,
             generation=lease.generation,
             status=_publish(status_topic, event),
+            finalization_id=finalization_id,
         )
         with _translate_conflict("no active matching lease for this task"):
             response = await self._stub.Complete(request, timeout=self._timeout)

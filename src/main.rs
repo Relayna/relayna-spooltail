@@ -2,6 +2,7 @@
 mod bench_lock;
 #[cfg(feature = "bench-tls")]
 mod bench_tls;
+mod feedback;
 mod grpc;
 mod journal;
 mod live;
@@ -122,6 +123,11 @@ fn error_body(e: &anyhow::Error) -> (StatusCode, &'static str, Value) {
             StatusCode::CONFLICT,
             "error",
             json!({"error":e.to_string()}),
+        ),
+        Some(Problem::FeedbackPending) => (
+            StatusCode::CONFLICT,
+            "error",
+            json!({"error":e.to_string(),"code":"feedback_pending"}),
         ),
         Some(Problem::Capacity) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -288,6 +294,9 @@ async fn publish_frame(
                 {
                     // Other writes for this task must wait for the intent to commit.
                     target.check(store, &task, &frame)?;
+                }
+                if let Some(TaskIntent::Control(target)) = &intent {
+                    store.check_feedback_admission(&task, &target.task_topic, &frame)?;
                 }
                 store.prepare_append(&mut frame, partition).map(Some)
             })?;
@@ -483,6 +492,7 @@ struct Completion {
     generation: i64,
     status_topic: String,
     event: Value,
+    finalization_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct CancellationTopics {
@@ -600,8 +610,23 @@ async fn complete(
         generation: q.generation,
     };
     Ok(Json(json!(
-        publish(b, q.status_topic, q.event, Some(lease), None).await?
+        complete_work(b, lease, q.status_topic, q.event, q.finalization_id).await?
     )))
+}
+
+async fn complete_work(
+    broker: Broker,
+    lease: WorkLease,
+    status_topic: String,
+    event: Value,
+    finalization_id: Option<String>,
+) -> Result<Position> {
+    if let Some(id) = finalization_id.as_deref() {
+        identifier(id)?;
+    }
+    let mut frame = Frame::new(status_topic, event, Some(lease))?;
+    frame.finalization_id = finalization_id;
+    publish_frame(broker, frame, None, None).await
 }
 
 async fn request_cancellation(
@@ -893,6 +918,10 @@ async fn main() -> Result<()> {
             post(redrive_dead_letter),
         )
         .route("/topics/{topic}/work/{group}/complete", post(complete))
+        .route(
+            "/topics/{topic}/work/{group}/seal-feedback",
+            post(feedback::seal_http),
+        )
         .route("/topics/{topic}/streams/{group}/next", get(next))
         .route("/topics/{topic}/streams/{group}/lag", get(stream_lag))
         .route(

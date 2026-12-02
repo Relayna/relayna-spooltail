@@ -629,6 +629,89 @@ def websocket_control(broker):
     assert len(broker.request(history)) == 2
 
 
+def feedback_finalization(broker):
+    broker.start()
+    task, task_topic, status_topic, control_topic = "finalize", "tasks", "status", "feedback"
+    work = "/topics/tasks/work/workers"
+    broker.publish(task, "queued", task_topic)
+    original = broker.request(work + "/claim", {"lease_ms": 30_000})
+    seal = {
+        "offset": original["record"]["offset"],
+        "generation": original["generation"],
+        "status_topic": status_topic,
+        "control_topic": control_topic,
+    }
+    command = {
+        "op": "send_control", "task_id": task, "task_topic": task_topic,
+        "status_topic": status_topic, "control_topic": control_topic,
+        "feedback_id": "first", "payload": {"term": "first"},
+    }
+    with broker.ws() as socket, concurrent.futures.ThreadPoolExecutor() as pool:
+        socket.send(json.dumps(command))
+        first_receipt = ws_event(socket)
+        assert first_receipt["type"] == "control_accepted"
+        expect_http(409, lambda: broker.request(work + "/seal-feedback", seal))
+
+        second = command | {"feedback_id": "second"}
+        attempt = pool.submit(broker.request, work + "/seal-feedback", seal | {"after": "first"})
+        socket.send(json.dumps(second))
+        second_reply = ws_event(socket)
+        if second_reply["type"] == "control_accepted":
+            expect_http(409, attempt.result)
+            seal["after"] = "second"
+            receipt = broker.request(work + "/seal-feedback", seal)
+        else:
+            assert second_reply["status"] == 409
+            seal["after"] = "first"
+            receipt = attempt.result()
+        assert broker.request(work + "/seal-feedback", seal) == receipt
+        socket.send(json.dumps(command))
+        assert ws_event(socket) == first_receipt
+
+    expect_http(409, lambda: broker.publish(task, "bypass", control_topic, payload={}))
+    expect_http(409, lambda: broker.publish(task, "bypass", status_topic, status="completed"))
+    broker.request(work + "/settle", {
+        "offset": seal["offset"], "generation": seal["generation"], "action": "retry",
+    })
+    broker.kill()
+    broker.start()
+    expect_http(409, lambda: broker.request(work + "/seal-feedback", seal))
+    replacement = broker.request(work + "/claim", {"lease_ms": 30_000})
+    resumed = seal | {"generation": replacement["generation"]}
+    assert broker.request(work + "/seal-feedback", resumed) == receipt
+    with broker.ws() as socket:
+        socket.send(json.dumps(command | {
+            "feedback_id": "late", "control_topic": "different.feedback", "status_topic": "different.status",
+        }))
+        assert ws_event(socket)["status"] == 409
+    complete = {
+        "offset": seal["offset"], "generation": replacement["generation"], "status_topic": status_topic,
+        "event": {"task_id": task, "event_id": "finished", "status": "completed"},
+    }
+    expect_http(409, lambda: broker.request(work + "/complete", complete))
+    expect_http(409, lambda: broker.request(work + "/complete", complete | {
+        "generation": original["generation"],
+    } | receipt))
+    result = broker.request(work + "/complete", complete | receipt)
+    assert broker.request(work + "/complete", complete | receipt) == result
+
+    expired_task = "expired-feedback"
+    broker.publish(expired_task, "queued", task_topic)
+    last = broker.publish(expired_task, "old", control_topic, payload={})
+    broker.kill()
+    subprocess.run(
+        [broker.binary, "expire-before", control_topic, str(last + 1)],
+        env=broker.env,
+        check=True,
+    )
+    broker.start()
+    lease = broker.request(work + "/claim", {"lease_ms": 30_000})
+    assert lease["record"]["event"]["task_id"] == expired_task
+    expect_http(410, lambda: broker.request(work + "/seal-feedback", seal | {
+        "offset": lease["record"]["offset"], "generation": lease["generation"], "after": None,
+    }))
+
+
 def crash_during_completion(broker):
     task = "atomic-crash"
     topic = "crash.tasks"
@@ -1169,6 +1252,18 @@ if __name__ == "__main__":
             print("PASS: WebSocket control delivery, retries, and replay after restart")
         finally:
             broker.kill()
+
+    for mode in ("shared", "partitioned"):
+        with tempfile.TemporaryDirectory() as path:
+            broker = Broker(args.binary.resolve(), Path(path))
+            broker.env["SPOOLTAIL_INDEX_MODE"] = mode
+            if mode == "partitioned":
+                broker.env["SPOOLTAIL_INDEX_BATCH_SIZE"] = "8"
+            try:
+                feedback_finalization(broker)
+                print(f"PASS: feedback cutoff race and lease recovery ({mode})")
+            finally:
+                broker.kill()
 
     with tempfile.TemporaryDirectory() as path:
         broker = Broker(args.binary.resolve(), Path(path))

@@ -111,7 +111,7 @@ SPOOLTAIL_GRPC_LISTEN=127.0.0.1:7443 SPOOLTAIL_GRPC_TLS=off \
   ./target/release/spooltail
 ```
 
-Generate client stubs from the [Spooltail v1 Protobuf schema](proto/spooltail/v1/spooltail.proto). Service clients use `Append`, `Latest`, `History`, `Subscribe`, `Claim`, `Settle`, `Complete`, and `RequestCancellation`. Stream groups can use `Next` and `Commit` for one record at a time, or `NextBatch` and `CommitBatch` for a page. `Ping` checks the connection and `Stats` reports broker counters. Event fields retain their JSON encoding inside the Protobuf messages. `Claim` and `Next` return an absent record when there is nothing to deliver.
+Generate client stubs from the [Spooltail v1 Protobuf schema](proto/spooltail/v1/spooltail.proto). Service clients use `Append`, `Latest`, `History`, `Subscribe`, `Claim`, `Settle`, `SealFeedback`, `Complete`, and `RequestCancellation`. Stream groups can use `Next` and `Commit` for one record at a time, or `NextBatch` and `CommitBatch` for a page. `Ping` checks the connection and `Stats` reports broker counters. Event fields retain their JSON encoding inside the Protobuf messages. `Claim` and `Next` return an absent record when there is nothing to deliver.
 
 `NextBatch` returns the group's saved checkpoint and up to 32 records by default. Request 1 to 64 records. Each encoded response is capped at 2 MiB, so a page can contain fewer records than requested. After processing a consecutive prefix, pass the returned checkpoint as `after`, the last processed record's offset as `through`, and the number of processed records as `count` to `CommitBatch`. The broker advances the checkpoint durably in its embedded SQLite database. A retry succeeds while the checkpoint is still at `through`. Fetch again after a checkpoint conflict. An empty page needs no commit.
 
@@ -155,7 +155,8 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `GET /topics/{topic}/work/{group}/dead-letters` | List summaries for the group's dead-lettered work. Use optional `after` and `limit` query parameters. |
 | `GET /topics/{topic}/work/{group}/dead-letters/{offset}` | Read the original record and dead-letter generation. Returns HTTP 404 if the entry is absent. |
 | `POST /topics/{topic}/work/{group}/dead-letters/{offset}/redrive` | Send `{"generation":3}` for the dead-letter generation to requeue. Returns `{"ok":true}` after durable acceptance. |
-| `POST /topics/{topic}/work/{group}/complete` | Acknowledge the claim and append its terminal event to `status_topic` atomically. Returns the status record’s `offset`. |
+| `POST /topics/{topic}/work/{group}/seal-feedback` | Close feedback admission before finalizing. Send the lease `offset` and `generation`, `status_topic`, `control_topic`, and the last resolved feedback ID as `after`. Returns a durable `finalization_id`. |
+| `POST /topics/{topic}/work/{group}/complete` | Acknowledge the claim and append its terminal event to `status_topic` atomically. Include `finalization_id` for successful completion of a sealed task. Returns the status record’s `offset`. |
 | `GET /stats` | Process counters and journal storage statistics. |
 
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. For the offline retention experiment, stop the broker and run `SPOOLTAIL_DATA=./data ./target/release/spooltail expire-before status 42`. This sets a logical floor for readers. Lease state and physical bytes are retained.
@@ -307,6 +308,14 @@ Set `SPOOLTAIL_INDEX_BATCH_SIZE=32` with partitioned indexes to enable one backg
 In this mode, up to 16 queued publishes on a partition can share a journal sync. A writer gathers requests that are already waiting, with no batching timer on the journal path. After sync, the partition can start its next write while durable records wait for their turn in global replay order.
 
 The broker syncs the event journal before acknowledging the append. Global replay uses the in-memory index, and completion settlement still commits to the coordinator before acknowledgement. After a crash, startup can replay a longer journal suffix while rebuilding index rows that were still queued.
+
+### Seal feedback before publishing artifacts
+
+A worker can call `SealFeedback` once it has applied or rejected every feedback update through the supplied exclusive history cursor. Omit `after` if the task has received no feedback. The broker checks the active work lease and compares the cursor to the feedback tail while serializing with new feedback writes. If feedback wins the race, HTTP returns `409` with `code: "feedback_pending"`. The Python client raises `FeedbackPendingError`. Replay more feedback and retry the seal under the same lease.
+
+A successful seal closes admission for new feedback IDs. Retrying a previously accepted ID still returns its original receipt. The seal survives broker restarts and returns the same finalization ID to a replacement work lease with the same cursor. Use that ID as the basis of idempotency keys for external outputs. Include it with a successful `Complete` request. A stale lease cannot seal feedback or publish a new terminal result.
+
+Retain the task's feedback history through finalization and any recovery attempt. If retention makes the history incomplete, the seal fails with a cursor gap. Tasks that do not call `SealFeedback` keep the existing completion behavior.
 
 ### Complete a claimed task
 

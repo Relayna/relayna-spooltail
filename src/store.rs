@@ -36,6 +36,8 @@ pub enum Problem {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("newer feedback must be resolved before finalizing")]
+    FeedbackPending,
     #[error("cursor unavailable")]
     Gap { earliest: Option<String> },
     #[error("insufficient disk headroom, retry after freeing space")]
@@ -63,6 +65,8 @@ pub(crate) struct Frame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) completion: Option<WorkLease>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) finalization_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) accepted_at_ms: Option<i64>,
@@ -88,6 +92,7 @@ impl Frame {
             topic,
             event,
             completion,
+            finalization_id: None,
             offset: None,
             accepted_at_ms: None,
         };
@@ -389,6 +394,7 @@ impl Store {
             .context("data directory already in use or locking unsupported")?;
         let mut db = Connection::open(dir.join("index.sqlite"))?;
         db.execute_batch(SCHEMA)?;
+        crate::feedback::init(&db)?;
         let enabled = partition_index::enabled(&db)?;
         let want_split = match requested {
             None => enabled,
@@ -849,7 +855,9 @@ impl Store {
     pub fn prepare_append(&mut self, frame: &mut Frame, partition: u32) -> Result<Prepared> {
         self.ensure_writable()?;
         let task = frame.key()?.0.to_owned();
-        if let Some(offset) = self.existing_event(frame)? {
+        let existing = self.existing_event(frame)?;
+        self.check_feedback_write(&task, frame, existing.is_some())?;
+        if let Some(offset) = existing {
             if let Some(position) = self.retired_duplicate(offset, frame)? {
                 return Ok(Prepared::Duplicate(position));
             }
@@ -1082,7 +1090,7 @@ impl Store {
         Ok(())
     }
 
-    fn gap(&self, topic: &str, task: &str, floor: i64) -> Result<Problem> {
+    pub(crate) fn gap(&self, topic: &str, task: &str, floor: i64) -> Result<Problem> {
         let earliest=self.db.query_row("SELECT event_id FROM records WHERE topic=? AND task=? AND offset>=? ORDER BY offset LIMIT 1",params![topic,task,floor],|r|r.get(0)).optional()?;
         Ok(Problem::Gap { earliest })
     }
