@@ -74,15 +74,15 @@ For browser writes, the WebSocket upgrade's `Origin` authority must match its `H
 Build the broker image from this checkout and use a named volume for its journal and SQLite index.
 
 ```sh
-docker build -t relayna-spooltail:0.0.6 .
+docker build -t relayna-spooltail:0.0.7 .
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  relayna-spooltail:0.0.6
+  relayna-spooltail:0.0.7
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:0.0.6 --version` to check the broker version.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:0.0.7 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
 
 The [Helm chart](deploy/helm/spooltail) uses one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. Make the tagged image available to the cluster, then run `helm upgrade --install spooltail deploy/helm/spooltail`. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC.
 
@@ -315,7 +315,7 @@ A worker can call `SealFeedback` once it has applied or rejected every feedback 
 
 A successful seal closes admission for new feedback IDs. Retrying a previously accepted ID still returns its original receipt. The seal survives broker restarts and returns the same finalization ID to a replacement work lease with the same cursor. Use that ID as the basis of idempotency keys for external outputs. Include it with a successful `Complete` request. A stale lease cannot seal feedback or publish a new terminal result.
 
-Retain the task's feedback history through finalization and any recovery attempt. If retention makes the history incomplete, the seal fails with a cursor gap. Tasks that do not call `SealFeedback` keep the existing completion behavior.
+Retain the task's feedback history through finalization and any recovery attempt. If retention makes the history incomplete, the seal fails with a cursor gap. Tasks that do not call `SealFeedback` keep the existing completion behavior. The Python API for sealing requires the 0.0.7 client and a broker that supports `SealFeedback`.
 
 ### Complete a claimed task
 
