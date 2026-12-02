@@ -21,6 +21,7 @@ from relayna_spooltail import (
     CursorGapError,
     DeadLetter,
     DeadLetterSummary,
+    FeedbackPendingError,
     Record,
     ReplayBatch,
     SettlementAction,
@@ -742,6 +743,29 @@ async def managed_stream_membership(directory):
         await expect_error(ConflictError, client.commit_batch(stale_batch))
 
 
+async def feedback_finalization(directory):
+    cert, key = identity(directory)
+    config = env(directory, cert, key)
+    async with (
+        start(config) as (_, port),
+        SpooltailClient(f"localhost:{port}", root_certificates=cert.read_bytes()) as client,
+    ):
+        task = "sealed"
+        await client.publish("tasks", {"task_id": task, "event_id": "request"})
+        lease = await client.claim("tasks", "workers")
+        assert lease is not None
+        await client.publish("feedback", {"task_id": task, "event_id": "change", "payload": {}})
+        await expect_error(FeedbackPendingError, client.seal_feedback(lease, "status", "feedback"))
+        finalization_id = await client.seal_feedback(lease, "status", "feedback", after="change")
+        assert finalization_id
+        assert await client.seal_feedback(lease, "status", "feedback", after="change") == finalization_id
+        result = {"task_id": task, "event_id": "done", "status": "completed"}
+        await expect_error(ConflictError, client.complete(lease, "status", result))
+        offset = await client.complete(lease, "status", result, finalization_id=finalization_id)
+        assert await client.complete(lease, "status", result, finalization_id=finalization_id) == offset
+        await expect_error(StaleLeaseError, client.seal_feedback(lease, "status", "feedback", after="change"))
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--audit-crash"]:
         audit_crash_child(Path(sys.argv[2]), sys.argv[3])
@@ -760,6 +784,8 @@ if __name__ == "__main__":
         asyncio.run(asyncio.wait_for(dead_letter_operations(Path(temp)), timeout=30))
     with tempfile.TemporaryDirectory(prefix="spooltail-managed-sdk-") as temp:
         asyncio.run(asyncio.wait_for(managed_stream_membership(Path(temp)), timeout=30))
+    with tempfile.TemporaryDirectory(prefix="spooltail-finalization-sdk-") as temp:
+        asyncio.run(asyncio.wait_for(feedback_finalization(Path(temp)), timeout=30))
     print(
         "PASS: Python SDK publish, lease, completion, cancellation, dead-letter redrive, replay gaps, SSE resume, "
         "partition moves, service placement, audit timeline recovery, and archive reads"

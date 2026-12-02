@@ -1,6 +1,7 @@
 //! gRPC service over the same store and subscription machinery as the HTTP API.
 use crate::{
-    Broker, CancellationTopics, Problem, WorkLease, feed, publish, request_cancellation, store,
+    Broker, CancellationTopics, Problem, WorkLease, complete_work, feed, feedback, publish,
+    request_cancellation, store,
 };
 use anyhow::{Context, Result};
 use prost::Message;
@@ -63,8 +64,20 @@ fn status(error: anyhow::Error) -> Status {
         Some(Problem::Missing) => Status::not_found(error.to_string()),
         Some(Problem::Invalid(_)) => Status::invalid_argument(error.to_string()),
         Some(Problem::Conflict(_)) => Status::failed_precondition(error.to_string()),
+        Some(Problem::FeedbackPending) => {
+            let mut status = Status::failed_precondition(error.to_string());
+            status.metadata_mut().insert(
+                "spooltail-conflict",
+                MetadataValue::from_static("feedback-pending"),
+            );
+            status
+        }
         Some(Problem::Gap { earliest }) => {
             let mut status = Status::failed_precondition(error.to_string());
+            status.metadata_mut().insert(
+                "spooltail-conflict",
+                MetadataValue::from_static("cursor-gap"),
+            );
             if let Some(id) = earliest {
                 status.metadata_mut().insert_bin(
                     "spooltail-earliest-event-id-bin",
@@ -244,6 +257,30 @@ impl Spooltail for Api {
         }))
     }
 
+    async fn seal_feedback(
+        &self,
+        request: Request<wire::SealFeedbackRequest>,
+    ) -> Result<Response<wire::FeedbackSeal>, Status> {
+        let q = request.into_inner();
+        let receipt = feedback::seal(
+            self.0.clone(),
+            q.topic,
+            q.group,
+            feedback::SealRequest {
+                offset: q.offset,
+                generation: q.generation,
+                status_topic: q.status_topic,
+                control_topic: q.control_topic,
+                after: q.after,
+            },
+        )
+        .await
+        .map_err(status)?;
+        Ok(Response::new(wire::FeedbackSeal {
+            finalization_id: receipt.finalization_id,
+        }))
+    }
+
     async fn complete(
         &self,
         request: Request<CompleteRequest>,
@@ -259,9 +296,15 @@ impl Spooltail for Api {
             generation: q.generation,
         };
         let event = decode(&terminal.event_json).map_err(status)?;
-        let position = publish(self.0.clone(), terminal.topic, event, Some(lease), None)
-            .await
-            .map_err(status)?;
+        let position = complete_work(
+            self.0.clone(),
+            lease,
+            terminal.topic,
+            event,
+            q.finalization_id,
+        )
+        .await
+        .map_err(status)?;
         Ok(Response::new(Offset {
             offset: position.offset,
             partition: position.partition,

@@ -91,6 +91,11 @@ class SpooltailStub(object):
                 request_serializer=spooltail__pb2.DeadLetterRedriveRequest.SerializeToString,
                 response_deserializer=spooltail__pb2.Empty.FromString,
                 _registered_method=True)
+        self.SealFeedback = channel.unary_unary(
+                '/spooltail.v1.Spooltail/SealFeedback',
+                request_serializer=spooltail__pb2.SealFeedbackRequest.SerializeToString,
+                response_deserializer=spooltail__pb2.FeedbackSeal.FromString,
+                _registered_method=True)
         self.Complete = channel.unary_unary(
                 '/spooltail.v1.Spooltail/Complete',
                 request_serializer=spooltail__pb2.CompleteRequest.SerializeToString,
@@ -252,6 +257,12 @@ class SpooltailServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def RedriveDeadLetter(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SealFeedback(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -428,6 +439,11 @@ def add_SpooltailServicer_to_server(servicer, server):
                     servicer.RedriveDeadLetter,
                     request_deserializer=spooltail__pb2.DeadLetterRedriveRequest.FromString,
                     response_serializer=spooltail__pb2.Empty.SerializeToString,
+            ),
+            'SealFeedback': grpc.unary_unary_rpc_method_handler(
+                    servicer.SealFeedback,
+                    request_deserializer=spooltail__pb2.SealFeedbackRequest.FromString,
+                    response_serializer=spooltail__pb2.FeedbackSeal.SerializeToString,
             ),
             'Complete': grpc.unary_unary_rpc_method_handler(
                     servicer.Complete,
@@ -822,6 +838,33 @@ class Spooltail(object):
             '/spooltail.v1.Spooltail/RedriveDeadLetter',
             spooltail__pb2.DeadLetterRedriveRequest.SerializeToString,
             spooltail__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SealFeedback(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/SealFeedback',
+            spooltail__pb2.SealFeedbackRequest.SerializeToString,
+            spooltail__pb2.FeedbackSeal.FromString,
             options,
             channel_credentials,
             insecure,

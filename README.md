@@ -41,20 +41,48 @@ For the same replay over WebSocket, connect to `ws://127.0.0.1:7474/ws` and send
 
 Both transports send `ready` and then the original `E42` payload. A WebSocket wraps it as `{"type":"status","topic":"status","task_id":"T7","data":{...}}`. A terminal event ends that task’s subscription. Other subscriptions on the socket continue. Resuming from the latest retained event written by atomic task completion returns `ready` and ends the subscription without repeating the result. Clients can read latest status to recover the terminal result. A browser SSE client should close its EventSource after a terminal event or an explicit gap.
 
+### Send feedback to a running task
+
+On the same WebSocket that watches the task's status, send a `send_control` command using the service's work, status, and feedback topics. Use three distinct topics and keep the entire WebSocket message within 8 KiB.
+
+```json
+{
+  "op": "send_control",
+  "task_topic": "translation.tasks",
+  "status_topic": "translation.status",
+  "control_topic": "translation.feedback",
+  "task_id": "T7",
+  "feedback_id": "F1",
+  "payload": {"glossary": {"book": "livre"}}
+}
+```
+
+After recording the feedback durably, Spooltail sends a `control_accepted` receipt. Feed events can arrive before or after this reply. The `data` field includes `partition` for a nonzero partition.
+
+```json
+{"type":"control_accepted","topic":"translation.feedback","task_id":"T7","feedback_id":"F1","data":{"offset":42}}
+```
+
+The worker reads the feedback topic for `T7` through `Subscribe` or history using its existing transport. Each record holds `task_id`, `event_id` (the `feedback_id`), and `payload`. A replacement worker can resume after the last applied event ID. The service defines how to apply feedback and can report an applied or rejected outcome containing the same feedback ID through its normal status feed.
+
+Retry the same command if the connection drops before the receipt arrives. The same ID and payload return the original position, including after completion while the work record and receipt remain available. Changing the payload for that ID or sending new feedback after a retained terminal status returns a WebSocket `error` with `status: 409`. An unknown task on the supplied work topic returns `404`. Errors for parsed feedback commands echo the control topic, task ID, and feedback ID.
+
+For browser writes, the WebSocket upgrade's `Origin` authority must match its `Host` header. Native clients can connect without an `Origin` header. The listener uses the same trusted deployment boundary as the broker's HTTP append API. Deployments exposing the WebSocket to end users should authenticate them and enforce task and topic access at their gateway.
+
 ### Run the broker in Docker
 
 Build the broker image from this checkout and use a named volume for its journal and SQLite index.
 
 ```sh
-docker build -t relayna-spooltail:0.0.6 .
+docker build -t relayna-spooltail:0.0.7 .
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  relayna-spooltail:0.0.6
+  relayna-spooltail:0.0.7
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:0.0.6 --version` to check the broker version.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:0.0.7 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
 
 The [Helm chart](deploy/helm/spooltail) uses one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. Make the tagged image available to the cluster, then run `helm upgrade --install spooltail deploy/helm/spooltail`. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC.
 
@@ -83,7 +111,7 @@ SPOOLTAIL_GRPC_LISTEN=127.0.0.1:7443 SPOOLTAIL_GRPC_TLS=off \
   ./target/release/spooltail
 ```
 
-Generate client stubs from the [Spooltail v1 Protobuf schema](proto/spooltail/v1/spooltail.proto). Service clients use `Append`, `Latest`, `History`, `Subscribe`, `Claim`, `Settle`, `Complete`, and `RequestCancellation`. Stream groups can use `Next` and `Commit` for one record at a time, or `NextBatch` and `CommitBatch` for a page. `Ping` checks the connection and `Stats` reports broker counters. Event fields retain their JSON encoding inside the Protobuf messages. `Claim` and `Next` return an absent record when there is nothing to deliver.
+Generate client stubs from the [Spooltail v1 Protobuf schema](proto/spooltail/v1/spooltail.proto). Service clients use `Append`, `Latest`, `History`, `Subscribe`, `Claim`, `Settle`, `SealFeedback`, `Complete`, and `RequestCancellation`. Stream groups can use `Next` and `Commit` for one record at a time, or `NextBatch` and `CommitBatch` for a page. `Ping` checks the connection and `Stats` reports broker counters. Event fields retain their JSON encoding inside the Protobuf messages. `Claim` and `Next` return an absent record when there is nothing to deliver.
 
 `NextBatch` returns the group's saved checkpoint and up to 32 records by default. Request 1 to 64 records. Each encoded response is capped at 2 MiB, so a page can contain fewer records than requested. After processing a consecutive prefix, pass the returned checkpoint as `after`, the last processed record's offset as `through`, and the number of processed records as `count` to `CommitBatch`. The broker advances the checkpoint durably in its embedded SQLite database. A retry succeeds while the checkpoint is still at `through`. Fetch again after a checkpoint conflict. An empty page needs no commit.
 
@@ -114,7 +142,7 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `GET /topics/{topic}/tasks/{task}/history?after=E41` | Return up to 64 retained records in order. For the next page, pass the last record’s event ID. An empty array means caught up. |
 | `GET /topics/{topic}/tasks/{task}/events` | SSE, with an exclusive `Last-Event-ID` cursor or an initial `?after=` value. The header takes precedence. |
 | `POST /topics/{work_topic}/tasks/{task}/cancel` | Send `{"status_topic":"status","cancel_topic":"control"}`. Returns HTTP 202 and the durable cancellation intent offset. |
-| `GET /ws` | WebSocket upgrade. Send `subscribe` or `unsubscribe` with a topic and task. Up to 32 task subscriptions per socket. |
+| `GET /ws` | WebSocket upgrade. Send `subscribe` or `unsubscribe` for up to 32 task subscriptions per socket. Send `send_control` to record durable feedback for a task. |
 | `GET /topics/{topic}/streams/{group}/next` | Read one record after this group’s durable checkpoint. Returns JSON `null` when caught up. |
 | `POST /topics/{topic}/streams/{group}/commit` | Send `{"offset":42}` after processing. Advances through consecutive records of this topic. |
 | `POST /topics/{topic}/work/{group}/claim` | Send `{"lease_ms":30000}`. Returns `{record,generation,lease_until_ms}` or JSON `null`. |
@@ -127,7 +155,8 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `GET /topics/{topic}/work/{group}/dead-letters` | List summaries for the group's dead-lettered work. Use optional `after` and `limit` query parameters. |
 | `GET /topics/{topic}/work/{group}/dead-letters/{offset}` | Read the original record and dead-letter generation. Returns HTTP 404 if the entry is absent. |
 | `POST /topics/{topic}/work/{group}/dead-letters/{offset}/redrive` | Send `{"generation":3}` for the dead-letter generation to requeue. Returns `{"ok":true}` after durable acceptance. |
-| `POST /topics/{topic}/work/{group}/complete` | Acknowledge the claim and append its terminal event to `status_topic` atomically. Returns the status record’s `offset`. |
+| `POST /topics/{topic}/work/{group}/seal-feedback` | Close feedback admission before finalizing. Send the lease `offset` and `generation`, `status_topic`, `control_topic`, and the last resolved feedback ID as `after`. Returns a durable `finalization_id`. |
+| `POST /topics/{topic}/work/{group}/complete` | Acknowledge the claim and append its terminal event to `status_topic` atomically. Include `finalization_id` for successful completion of a sealed task. Returns the status record’s `offset`. |
 | `GET /stats` | Process counters and journal storage statistics. |
 
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. For the offline retention experiment, stop the broker and run `SPOOLTAIL_DATA=./data ./target/release/spooltail expire-before status 42`. This sets a logical floor for readers. Lease state and physical bytes are retained.
@@ -279,6 +308,14 @@ Set `SPOOLTAIL_INDEX_BATCH_SIZE=32` with partitioned indexes to enable one backg
 In this mode, up to 16 queued publishes on a partition can share a journal sync. A writer gathers requests that are already waiting, with no batching timer on the journal path. After sync, the partition can start its next write while durable records wait for their turn in global replay order.
 
 The broker syncs the event journal before acknowledging the append. Global replay uses the in-memory index, and completion settlement still commits to the coordinator before acknowledgement. After a crash, startup can replay a longer journal suffix while rebuilding index rows that were still queued.
+
+### Seal feedback before publishing artifacts
+
+A worker can call `SealFeedback` once it has applied or rejected every feedback update through the supplied exclusive history cursor. Omit `after` if the task has received no feedback. The broker checks the active work lease and compares the cursor to the feedback tail while serializing with new feedback writes. If feedback wins the race, HTTP returns `409` with `code: "feedback_pending"`. The Python client raises `FeedbackPendingError`. Replay more feedback and retry the seal under the same lease.
+
+A successful seal closes admission for new feedback IDs. Retrying a previously accepted ID still returns its original receipt. The seal survives broker restarts and returns the same finalization ID to a replacement work lease with the same cursor. Use that ID as the basis of idempotency keys for external outputs. Include it with a successful `Complete` request. A stale lease cannot seal feedback or publish a new terminal result.
+
+Retain the task's feedback history through finalization and any recovery attempt. If retention makes the history incomplete, the seal fails with a cursor gap. Tasks that do not call `SealFeedback` keep the existing completion behavior. The Python API for sealing requires the 0.0.7 client and a broker that supports `SealFeedback`.
 
 ### Complete a claimed task
 

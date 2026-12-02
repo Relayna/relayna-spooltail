@@ -2,6 +2,7 @@
 mod bench_lock;
 #[cfg(feature = "bench-tls")]
 mod bench_tls;
+mod feedback;
 mod grpc;
 mod journal;
 mod live;
@@ -13,15 +14,13 @@ mod space;
 mod store;
 mod stream_members;
 mod subscriptions;
+mod websocket;
 mod work;
 
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
-    },
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{
         IntoResponse, Response,
@@ -30,7 +29,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use live::Delivery;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     convert::Infallible,
@@ -42,7 +41,7 @@ use store::{Frame, Position, Prepared, Problem, Store, identifier};
 use stream_members::{StreamAccess, StreamMembership, StreamOwnership};
 use subscriptions::{DEFAULT_STREAM_BATCH_RECORDS, WorkLease};
 use tokio::sync::broadcast::error::RecvError;
-use tokio_stream::{Stream, StreamExt, StreamMap};
+use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone)]
 struct Broker {
@@ -124,6 +123,11 @@ fn error_body(e: &anyhow::Error) -> (StatusCode, &'static str, Value) {
             StatusCode::CONFLICT,
             "error",
             json!({"error":e.to_string()}),
+        ),
+        Some(Problem::FeedbackPending) => (
+            StatusCode::CONFLICT,
+            "error",
+            json!({"error":e.to_string(),"code":"feedback_pending"}),
         ),
         Some(Problem::Capacity) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -211,12 +215,17 @@ async fn publish(
     publish_frame(b, Frame::new(topic, event, lease)?, owner_service, None).await
 }
 
-struct CancellationTarget {
+enum TaskIntent {
+    Cancellation(TaskTarget),
+    Control(TaskTarget),
+}
+
+struct TaskTarget {
     task_topic: String,
     status_topic: String,
 }
 
-impl CancellationTarget {
+impl TaskTarget {
     fn check(&self, store: &Store, task: &str, intent: &Frame) -> Result<()> {
         let floor = store.floor(&self.task_topic)?;
         if !store.has_task_records_after(&self.task_topic, task, floor - 1)? {
@@ -243,24 +252,27 @@ async fn publish_frame(
     b: Broker,
     mut frame: Frame,
     owner_service: Option<String>,
-    cancellation: Option<CancellationTarget>,
+    intent: Option<TaskIntent>,
 ) -> Result<Position> {
     tokio::task::spawn_blocking(move || {
         let task = frame.key()?.0.to_owned();
+        let cancellation = matches!(intent, Some(TaskIntent::Cancellation(_)));
         let mut admission = None;
         let position = loop {
             let ticket = with_store(&b.store, |store| {
-                if cancellation.is_some() {
+                if intent.is_some() {
                     // A request for an unknown task must not pick its initial partition.
                     store.task_partition(&task)?;
-                } else if store.space.reserve > 0
+                }
+                if !cancellation
+                    && store.space.reserve > 0
                     && frame.completion.is_none()
                     && store.existing_event(&frame)?.is_none()
                 {
                     store.admit_disk_write(0, false)?;
                 }
                 let ticket = store.writer_ticket(&task, owner_service.as_deref())?;
-                if cancellation.is_none() && frame.completion.is_none() && admission.is_none() {
+                if !cancellation && frame.completion.is_none() && admission.is_none() {
                     admission = store.admit_service_publish(&task, &frame)?;
                 }
                 Ok::<_, anyhow::Error>(ticket)
@@ -277,9 +289,14 @@ async fn publish_frame(
                 if ticket.grouped && store.is_appending(&task)? {
                     return Ok(None);
                 }
-                if let Some(target) = &cancellation {
+                if let Some(TaskIntent::Cancellation(target) | TaskIntent::Control(target)) =
+                    &intent
+                {
                     // Other writes for this task must wait for the intent to commit.
                     target.check(store, &task, &frame)?;
+                }
+                if let Some(TaskIntent::Control(target)) = &intent {
+                    store.check_feedback_admission(&task, &target.task_topic, &frame)?;
                 }
                 store.prepare_append(&mut frame, partition).map(Some)
             })?;
@@ -450,77 +467,6 @@ async fn sse(
         .into_response())
 }
 
-#[derive(Deserialize)]
-struct Command {
-    op: String,
-    topic: String,
-    task_id: String,
-    after: Option<String>,
-}
-async fn websocket(State(b): State<Broker>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade
-        .max_message_size(8192)
-        .on_upgrade(move |socket| session(b, socket))
-}
-fn change_subscription(
-    b: &Broker,
-    feeds: &mut StreamMap<(String, String), Feed>,
-    text: &str,
-) -> Result<()> {
-    let command: Command = serde_json::from_str(text)?;
-    identifier(&command.topic)?;
-    identifier(&command.task_id)?;
-    let key = (command.topic.clone(), command.task_id.clone());
-    match command.op.as_str() {
-        "subscribe" if feeds.len() < 32 || feeds.contains_key(&key) => {
-            feeds.insert(
-                key,
-                feed(b.clone(), command.topic, command.task_id, command.after),
-            );
-        }
-        "unsubscribe" => {
-            feeds.remove(&key);
-        }
-        _ => anyhow::bail!("unknown command or 32-subscription limit reached"),
-    }
-    Ok(())
-}
-
-#[derive(Serialize)]
-struct WebSocketDelivery<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    topic: &'a str,
-    task_id: &'a str,
-    data: &'a serde_json::value::RawValue,
-}
-
-async fn session(b: Broker, mut socket: WebSocket) {
-    let mut feeds = StreamMap::new();
-    loop {
-        let reply = tokio::select! {
-            message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => match change_subscription(&b, &mut feeds, &text) {
-                    Ok(()) => continue,
-                    Err(error) => json!({"type":"error","error":error.to_string()}).to_string(),
-                },
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Ok(Message::Binary(_))) => json!({"type":"error","error":"expected JSON text"}).to_string(),
-                _ => break,
-            },
-            item = feeds.next(), if !feeds.is_empty() => {
-                let Some(((topic,task), delivery)) = item else { continue; };
-                serde_json::to_string(&WebSocketDelivery {
-                    kind: delivery.kind, topic: &topic, task_id: &task, data: &delivery.data,
-                }).expect("delivery contains valid JSON")
-            },
-        };
-        if socket.send(Message::Text(reply.into())).await.is_err() {
-            break;
-        }
-    }
-}
-
 async fn stats(State(b): State<Broker>) -> Reply {
     Ok(Json(
         serde_json::to_value(b.stats().await?).map_err(anyhow::Error::from)?,
@@ -546,6 +492,7 @@ struct Completion {
     generation: i64,
     status_topic: String,
     event: Value,
+    finalization_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct CancellationTopics {
@@ -663,8 +610,23 @@ async fn complete(
         generation: q.generation,
     };
     Ok(Json(json!(
-        publish(b, q.status_topic, q.event, Some(lease), None).await?
+        complete_work(b, lease, q.status_topic, q.event, q.finalization_id).await?
     )))
+}
+
+async fn complete_work(
+    broker: Broker,
+    lease: WorkLease,
+    status_topic: String,
+    event: Value,
+    finalization_id: Option<String>,
+) -> Result<Position> {
+    if let Some(id) = finalization_id.as_deref() {
+        identifier(id)?;
+    }
+    let mut frame = Frame::new(status_topic, event, Some(lease))?;
+    frame.finalization_id = finalization_id;
+    publish_frame(broker, frame, None, None).await
 }
 
 async fn request_cancellation(
@@ -686,11 +648,11 @@ async fn request_cancellation(
         json!({"task_id": task_id, "event_id": "cancel"}),
         None,
     )?;
-    let target = CancellationTarget {
+    let target = TaskTarget {
         task_topic,
         status_topic: topics.status_topic,
     };
-    publish_frame(b, intent, None, Some(target)).await
+    publish_frame(b, intent, None, Some(TaskIntent::Cancellation(target))).await
 }
 
 async fn cancel_task(
@@ -956,6 +918,10 @@ async fn main() -> Result<()> {
             post(redrive_dead_letter),
         )
         .route("/topics/{topic}/work/{group}/complete", post(complete))
+        .route(
+            "/topics/{topic}/work/{group}/seal-feedback",
+            post(feedback::seal_http),
+        )
         .route("/topics/{topic}/streams/{group}/next", get(next))
         .route("/topics/{topic}/streams/{group}/lag", get(stream_lag))
         .route(
@@ -976,7 +942,7 @@ async fn main() -> Result<()> {
         .route("/tasks/{task}/partition", get(task_partition))
         .route("/tasks/{task}/move", post(move_task))
         .route("/stats", get(stats))
-        .route("/ws", get(websocket));
+        .route("/ws", get(websocket::upgrade));
     #[cfg(feature = "bench-lock-timing")]
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]

@@ -13,6 +13,7 @@ service Spooltail {
   rpc ListDeadLetters(DeadLetterListRequest) returns (DeadLetterPage);
   rpc GetDeadLetter(DeadLetterRequest) returns (DeadLetter);
   rpc RedriveDeadLetter(DeadLetterRedriveRequest) returns (Empty);
+  rpc SealFeedback(SealFeedbackRequest) returns (FeedbackSeal);
   rpc Complete(CompleteRequest) returns (Offset);
   rpc RequestCancellation(CancellationRequest) returns (Offset);
   rpc Next(StreamGroup) returns (NextResponse);
@@ -164,6 +165,22 @@ message CompleteRequest {
   int64 offset = 3;
   int64 generation = 4;
   Publish status = 5;
+  // Required for a successful completion after this task's feedback has been sealed.
+  optional string finalization_id = 6;
+}
+message SealFeedbackRequest {
+  string topic = 1;
+  string group = 2;
+  int64 offset = 3;
+  int64 generation = 4;
+  string status_topic = 5;
+  string control_topic = 6;
+  // The last feedback event the worker resolved. Omit when there is no feedback.
+  optional string after = 7;
+}
+message FeedbackSeal {
+  // The same work record retains this ID across lease generations and process restarts.
+  string finalization_id = 1;
 }
 message CancellationRequest {
   // The work, status, and cancellation topics must be distinct.

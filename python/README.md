@@ -4,17 +4,17 @@ This async gRPC client supports Python 3.11 and later.
 
 ## Install from GitHub Releases
 
-Use a GitHub account that can read this private repository. After authenticating `gh`, download a pinned version and install the wheel into your application's environment. Run the `uv pip` command in the same environment where Relayna is installed if using it with Relayna.
+Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below use the feedback-sealing version after its release.
 
 ```sh
-sdk_version=0.0.1
+sdk_version=0.0.7
 sdk_wheel="relayna_spooltail-${sdk_version}-py3-none-any.whl"
-gh release download "v${sdk_version}" --repo sarattha/relayna-spooltail \
+gh release download "v${sdk_version}" --repo Relayna/relayna-spooltail \
   --pattern "$sdk_wheel"
 uv pip install "./$sdk_wheel"
 ```
 
-For automation in another repository, supply `GH_TOKEN` in the download step with a token that has read access to the Spooltail repository's contents. The consuming repository's default GitHub Actions token is scoped to that repository. The released wheel can be installed without a Spooltail checkout or an SDK build step. For a uv project that manages its own lockfile, keep the downloaded wheel in a reproducible location and add it as a path dependency with `uv add ./relayna_spooltail-0.0.1-py3-none-any.whl`.
+For automation, provide `GH_TOKEN` for the `gh` download. A project using uv can keep the wheel at a stable path and add it with `uv add "./$sdk_wheel"`. To test a source revision before release, run `uv pip install ./python` from that Spooltail checkout.
 
 ## Use the client
 
@@ -70,6 +70,10 @@ Pass an assignment to `next_batch(topic, group, assignment=assignment)`. `commit
 ## Redrive dead-lettered work
 
 List one page with `await client.list_dead_letters("work", "workers", limit=32)`. Inspect an entry's payload with `await client.get_dead_letter("work", "workers", entry.offset)`. To return the original work to the group, call `await client.redrive_dead_letter("work", "workers", entry.offset, entry.generation)`. Retry with the same generation if the response is lost. Use the last entry's offset as `after` for the next page.
+
+## Seal feedback before publishing a result
+
+Use the 0.0.7 client with a compatible broker. After resolving ordered feedback through the last event ID, call `await client.seal_feedback(lease, status_topic, control_topic, after=last_resolved_id)`. If it raises `FeedbackPendingError`, resolve the newer feedback and retry. A successful seal returns the durable ID to pass as `finalization_id` to `client.complete()`. Use the same ID to deduplicate external writes across attempts. See [broker seal behavior](../README.md#seal-feedback-before-publishing-artifacts).
 
 ## Audit a task
 
@@ -195,10 +199,10 @@ The generator reads the broker's Protobuf schema. The build writes the source di
 
 ## Publish a version
 
-Set `project.version` in `python/pyproject.toml` to the next three-part [semantic version](https://semver.org/), regenerate `python/uv.lock` with `uv lock --project python`, and merge the version change. On an up-to-date `main`, create and push an annotated `vMAJOR.MINOR.PATCH` tag matching that version.
+Set `project.version` in `python/pyproject.toml` and the repository root `pyproject.toml` to the matching [semantic version](https://semver.org/). Update `Cargo.toml` and the Helm chart's `appVersion` for the broker, regenerate `python/uv.lock` and `Cargo.lock`, and add release notes to the [changelog](../CHANGELOG.md). After the version change is on `main`, tag the verified revision.
 
 ```sh
-sdk_version=0.0.5
+sdk_version=0.0.7
 git tag -a "v${sdk_version}" -m "Spooltail v${sdk_version}"
 git push origin "refs/tags/v${sdk_version}"
 ```
