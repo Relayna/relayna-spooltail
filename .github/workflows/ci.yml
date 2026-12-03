@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --no-self-update
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --component llvm-tools-preview --no-self-update
 
       - name: Cache Cargo dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -45,8 +45,20 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
-      - name: Run Rust tests
-        run: cargo test --locked --all-features
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
+
+      - name: Run Rust unit tests and report coverage
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --locked --all-features --lcov --output-path coverage/rust.lcov
+          {
+            printf '## Rust coverage\n\n```text\n'
+            cargo llvm-cov report
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build release broker
         run: cargo build --release --locked
@@ -84,11 +96,26 @@ jobs:
       - name: Run gRPC acceptance tests
         run: uv run --python 3.13 --script tests/grpc_acceptance.py
 
-      - name: Run Python SDK acceptance tests
-        run: uv run --project python --locked --no-editable python tests/python_sdk_acceptance.py
+      - name: Run Python SDK acceptance tests and report coverage
+        env:
+          COVERAGE_FILE: coverage/.coverage
+        run: |
+          uv run --project python --locked --no-editable --with coverage==7.18.0 bash -e <<'SH'
+          coverage run --branch --source=relayna_spooltail --omit='*/_wire/*' tests/python_sdk_acceptance.py
+          coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/replay_sdk_acceptance.py
+          coverage xml -o coverage/python.xml
+          printf '\n## Python SDK coverage\n\n' >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          SH
 
-      - name: Test replay with the portable SDK
-        run: uv run --project python --locked --no-editable python tests/replay_sdk_acceptance.py
+      - name: Upload test coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-coverage
+          path: |
+            coverage/rust.lcov
+            coverage/python.xml
+          if-no-files-found: error
 
       - name: Test replay with the optional native decoder and NumPy
         run: |
@@ -106,3 +133,20 @@ jobs:
 
       - name: Run packed journal retirement recovery tests
         run: uv run --project python --locked --no-editable python tests/packed_journal_retirement.py
+
+  dependencies:
+    name: Scan dependencies for vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: trivy@0.77.0
+
+      - name: Check locked dependencies
+        run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 1 .

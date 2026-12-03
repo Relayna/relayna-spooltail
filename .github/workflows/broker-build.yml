@@ -68,20 +68,50 @@ jobs:
           test "$version" = "$chart_version"
           echo "number=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build and smoke-test the image
+      - name: Build the broker with current runtime packages
         env:
           BROKER_VERSION: ${{ steps.version.outputs.number }}
         run: |
           image="relayna-spooltail:$BROKER_VERSION"
-          docker build --tag "$image" \
+          docker build --pull --tag "$image" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label "org.opencontainers.image.version=$BROKER_VERSION" .
+          # Apply Debian updates to tagged builds without changing the source tag.
+          runtime_user=$(docker image inspect --format '{{.Config.User}}' "$image")
+          docker build --tag "$image" --build-arg "BROKER_IMAGE=$image" \
+            --build-arg "BROKER_USER=$runtime_user" - <<'DOCKERFILE'
+          ARG BROKER_IMAGE=relayna-spooltail:latest
+          FROM ${BROKER_IMAGE}
+          ARG BROKER_USER
+          USER root
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade && apt-get clean \
+              && find /var/lib/apt/lists -type f -delete
+          USER ${BROKER_USER}
+          DOCKERFILE
+
+      - name: Smoke-test the broker image
+        env:
+          BROKER_VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          image="relayna-spooltail:$BROKER_VERSION"
           test "$(docker run --rm "$image" --version)" = "spooltail $BROKER_VERSION"
           container=$(docker run -d -v /data -p 127.0.0.1::7474 "$image")
           trap 'docker rm -fv "$container"' EXIT
           address=$(docker port "$container" 7474/tcp)
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 "http://$address/stats" > /dev/null
+
+      - name: Install Trivy
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: trivy@0.77.0
+
+      - name: Scan the broker image for vulnerabilities
+        env:
+          BROKER_VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "relayna-spooltail:$BROKER_VERSION"
 
       - name: Check and package deployment artifacts
         env:
