@@ -14,6 +14,10 @@ on:
   push:
     tags: ['broker-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
+    inputs:
+      broker_tag:
+        description: Existing broker-vMAJOR.MINOR.PATCH tag to publish from the default branch
+        type: string
 
 permissions:
   contents: read
@@ -22,10 +26,26 @@ jobs:
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.number }}
     steps:
+      - name: Select the broker source
+        id: source
+        if: inputs.broker_tag != ''
+        env:
+          BROKER_TAG: ${{ inputs.broker_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" || ! "$BROKER_TAG" =~ ^broker-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Run from the default branch and select a broker-vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
+          fi
+          echo "ref=refs/tags/$BROKER_TAG" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ steps.source.outputs.ref }}
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -33,10 +53,15 @@ jobs:
 
       - name: Verify broker and chart metadata
         id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.broker_tag }}
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "broker-v$version" ]]; then
-            echo "Expected broker-v$version, got $GITHUB_REF_NAME" >&2
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            REQUESTED_TAG="$GITHUB_REF_NAME"
+          fi
+          if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "broker-v$version" ]]; then
+            echo "Expected broker-v$version, got $REQUESTED_TAG" >&2
             exit 1
           fi
           chart_version=$(helm show chart deploy/helm/spooltail | awk '/^appVersion:/ {print $2}')
@@ -48,7 +73,10 @@ jobs:
           BROKER_VERSION: ${{ steps.version.outputs.number }}
         run: |
           image="relayna-spooltail:$BROKER_VERSION"
-          docker build --tag "$image" .
+          docker build --tag "$image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$BROKER_VERSION" .
           test "$(docker run --rm "$image" --version)" = "spooltail $BROKER_VERSION"
           container=$(docker run -d -v /data -p 127.0.0.1::7474 "$image")
           trap 'docker rm -fv "$container"' EXIT
@@ -70,3 +98,56 @@ jobs:
           name: spooltail-broker-${{ steps.version.outputs.number }}
           path: dist/
           if-no-files-found: error
+
+  publish:
+    name: Publish broker to GitHub Container Registry
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/broker-v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.broker_tag != '' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: spooltail-ghcr-publish
+      queue: max
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: spooltail-broker-${{ needs.package.outputs.version }}
+          path: dist
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the tested broker image
+        env:
+          BROKER_VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          minor_version="${BROKER_VERSION%.*}"
+          git ls-remote --tags --refs --sort=-version:refname \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/broker-v*' > broker-tags
+          stable_tags=$(awk '$2 ~ /^refs\/tags\/broker-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ {print $2}' broker-tags)
+          release_tag="refs/tags/broker-v$BROKER_VERSION"
+          latest_tag=$(awk 'NR == 1 {print; exit}' <<< "$stable_tags")
+          latest_minor_tag=$(awk -v prefix="refs/tags/broker-v$minor_version." 'index($0, prefix) == 1 {print; exit}' <<< "$stable_tags")
+          tags=("$BROKER_VERSION")
+          if [[ "$release_tag" == "$latest_minor_tag" ]]; then
+            tags+=("$minor_version")
+          fi
+          if [[ "$release_tag" == "$latest_tag" ]]; then
+            tags+=(latest)
+          fi
+
+          docker load -i "dist/spooltail-broker-$BROKER_VERSION-linux-amd64.tar.gz"
+          for tag in "${tags[@]}"; do
+            docker tag "relayna-spooltail:$BROKER_VERSION" "$image:$tag"
+            docker push "$image:$tag"
+          done
