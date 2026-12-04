@@ -663,6 +663,11 @@ impl Store {
         if changed == 0 {
             return Err(Problem::Conflict("lease expired, settled or superseded".into()).into());
         }
+        if self.work.lease_limits {
+            self.claim_waiters.wake_all();
+        } else if matches!(action, "retry" | "renew") {
+            self.claim_waiters.wake(topic);
+        }
         if action == "retry" {
             let (owner, partition) = record_owner(&self.db, offset)?;
             self.work.note_retry(topic, group, owner, partition);
@@ -762,6 +767,7 @@ impl Store {
             params![topic, group, offset, generation],
         )?;
         tx.commit()?;
+        self.claim_waiters.wake(topic);
         Ok(())
     }
 }

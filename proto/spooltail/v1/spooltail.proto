@@ -8,6 +8,7 @@ service Spooltail {
   rpc AuditHistory(AuditHistoryRequest) returns (AuditHistoryPage);
   rpc Append(Publish) returns (Offset);
   rpc Claim(ClaimRequest) returns (ClaimResponse);
+  rpc WaitClaim(WaitClaimRequest) returns (ClaimResponse);
   rpc GetWorkStats(WorkStatsRequest) returns (WorkStats);
   rpc Settle(SettleRequest) returns (Empty);
   rpc ListDeadLetters(DeadLetterListRequest) returns (DeadLetterPage);
@@ -79,6 +80,11 @@ message ClaimRequest {
   string group = 2;
   int64 lease_ms = 3;
   optional uint32 partition = 4;
+}
+message WaitClaimRequest {
+  ClaimRequest claim = 1;
+  // Maximum broker wait in milliseconds, 0..30000.
+  uint32 wait_ms = 2;
 }
 message ClaimResponse {
   // Absent when no work is available.

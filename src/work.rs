@@ -27,7 +27,7 @@ struct Quota {
 
 pub(crate) struct WorkPolicy {
     fair: bool,
-    lease_limits: bool,
+    pub(crate) lease_limits: bool,
     publish_limits: BTreeMap<String, Arc<Semaphore>>,
     started: Instant,
     counters: HashMap<(String, String), WorkCounters>,

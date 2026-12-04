@@ -214,6 +214,7 @@ impl Drop for WriteTicket {
 }
 
 pub struct Store {
+    pub(crate) claim_waiters: crate::claim_wait::ClaimWaiters,
     pub(crate) db: Connection,
     pub(crate) live: crate::live::LiveTasks,
     // Only for plain address rows that can be rebuilt in order from one synced journal.
@@ -270,6 +271,7 @@ CREATE INDEX IF NOT EXISTS stream_assignments_by_member ON stream_assignments(to
 CREATE TABLE IF NOT EXISTS leases(topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
     visible_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(topic,name,offset));
 CREATE INDEX IF NOT EXISTS dead_leases ON leases(topic,name,offset) WHERE state='dead';
+CREATE INDEX IF NOT EXISTS claim_lease_deadlines ON leases(topic,name,visible_at) WHERE state IN ('retry','pending');
 CREATE TABLE IF NOT EXISTS work_service_turns (
     topic TEXT NOT NULL, name TEXT NOT NULL, scope INTEGER NOT NULL, service TEXT NOT NULL,
     served INTEGER NOT NULL, PRIMARY KEY(topic,name,scope,service)
@@ -464,6 +466,7 @@ impl Store {
             db,
             dir: dir.to_owned(),
             live: Default::default(),
+            claim_waiters: Default::default(),
             single_journal_index,
             packed,
             space: Space::default(),
@@ -680,6 +683,7 @@ impl Store {
             split.ready.notify_all();
         }
         result?;
+        self.claim_waiters.wake_all();
         Ok(Placement {
             partition: to,
             epoch,
@@ -952,6 +956,11 @@ impl Store {
             split.visible_next += 1;
         }
         // Publish in commit order while the store is locked, including when the caller disconnected.
+        if self.work.lease_limits && frame.completion.is_some() {
+            self.claim_waiters.wake_all();
+        } else {
+            self.claim_waiters.wake(&frame.topic);
+        }
         self.live
             .publish(&frame.topic, task, position.offset, &frame.event);
         Ok(position)
