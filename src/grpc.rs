@@ -39,6 +39,27 @@ use wire::{
 struct Api(Broker);
 
 impl Api {
+    async fn claim_response(
+        &self,
+        q: ClaimRequest,
+        wait_ms: u32,
+    ) -> Result<Response<ClaimResponse>, Status> {
+        let claim = self
+            .0
+            .claim_work(q.topic, q.group, q.lease_ms, q.partition, wait_ms)
+            .await
+            .map_err(status)?;
+        let Some(claim) = claim else {
+            return Ok(Response::new(ClaimResponse::default()));
+        };
+        Ok(Response::new(ClaimResponse {
+            record: Some(encode(claim.record).map_err(status)?),
+            generation: claim.generation,
+            lease_until_ms: claim.lease_until_ms,
+            partition: claim.partition,
+        }))
+    }
+
     async fn replay_records(
         &self,
         q: TopicReplayRequest,
@@ -216,21 +237,20 @@ impl Spooltail for Api {
         &self,
         request: Request<ClaimRequest>,
     ) -> Result<Response<ClaimResponse>, Status> {
+        self.claim_response(request.into_inner(), 0).await
+    }
+
+    async fn wait_claim(
+        &self,
+        request: Request<wire::WaitClaimRequest>,
+    ) -> Result<Response<ClaimResponse>, Status> {
         let q = request.into_inner();
-        let claim = self
-            .0
-            .run(move |s| s.claim(&q.topic, &q.group, q.lease_ms, q.partition))
-            .await
-            .map_err(status)?;
-        let Some(claim) = claim else {
-            return Ok(Response::new(ClaimResponse::default()));
-        };
-        Ok(Response::new(ClaimResponse {
-            record: Some(encode(claim.record).map_err(status)?),
-            generation: claim.generation,
-            lease_until_ms: claim.lease_until_ms,
-            partition: claim.partition,
-        }))
+        self.claim_response(
+            q.claim
+                .ok_or_else(|| Status::invalid_argument("missing claim"))?,
+            q.wait_ms,
+        )
+        .await
     }
 
     async fn get_work_stats(
