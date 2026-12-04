@@ -4,10 +4,10 @@ This async gRPC client supports Python 3.11 and later.
 
 ## Install from GitHub Releases
 
-Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below use the feedback-sealing version after its release.
+Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below use the version that adds blocking claims.
 
 ```sh
-sdk_version=0.0.7
+sdk_version=0.0.8
 sdk_wheel="relayna_spooltail-${sdk_version}-py3-none-any.whl"
 gh release download "v${sdk_version}" --repo Relayna/relayna-spooltail \
   --pattern "$sdk_wheel"
@@ -207,7 +207,7 @@ The generator reads the broker's Protobuf schema. The build writes the source di
 Set `project.version` in `python/pyproject.toml` and the repository root `pyproject.toml` to the matching [semantic version](https://semver.org/). Update `Cargo.toml` and the Helm chart's `appVersion` for the broker, regenerate `python/uv.lock` and `Cargo.lock`, and add release notes to the [changelog](../CHANGELOG.md). After the version change is on `main`, tag the verified revision.
 
 ```sh
-sdk_version=0.0.7
+sdk_version=0.0.8
 git tag -a "v${sdk_version}" -m "Spooltail v${sdk_version}"
 git push origin "refs/tags/v${sdk_version}"
 ```
