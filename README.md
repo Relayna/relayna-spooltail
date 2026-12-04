@@ -166,6 +166,13 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `POST /topics/{topic}/work/{group}/complete` | Acknowledge the claim and append its terminal event to `status_topic` atomically. Include `finalization_id` for successful completion of a sealed task. Returns the status record’s `offset`. |
 | `GET /stats` | Process counters and journal storage statistics. |
 
+Long-running workers can pass `wait_ms` (0–30,000) in the HTTP claim body or
+use the gRPC `WaitClaim` RPC. An empty claim sleeps until work changes, a
+lease or retry becomes eligible, or the wait expires. Timeouts return the
+normal empty claim. Partition selection, quotas, and generation fencing apply
+on every acquisition. Omitting the wait keeps one-shot HTTP and gRPC claims
+immediate.
+
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. For the offline retention experiment, stop the broker and run `SPOOLTAIL_DATA=./data ./target/release/spooltail expire-before status 42`. This sets a logical floor for readers. Lease state and physical bytes are retained.
 
 Identifiers are scoped by topic and task. Retrying an unchanged JSON event with the same ID returns its original offset. Reusing that ID with a different payload returns HTTP 409. This prototype’s HTTP routes are experimental. Use loopback and synthetic inputs while it lacks authentication and a released SDK adapter.

@@ -377,15 +377,22 @@ class SpooltailClient:
         group: str,
         *,
         lease_ms: int = 30_000,
+        wait_ms: int = 0,
         partition: int | None = None,
     ) -> Lease | None:
-        """Lease the next available work record in a group, if present."""
-        response = await self._stub.Claim(
-            wire.ClaimRequest(
-                topic=topic, group=group, lease_ms=lease_ms, partition=partition
-            ),
-            timeout=self._timeout,
+        """Lease available work, optionally waiting up to 30 seconds for eligibility."""
+        if not 0 <= wait_ms <= 30_000:
+            raise ValueError("wait_ms must be 0..30000")
+        request = wire.ClaimRequest(
+            topic=topic, group=group, lease_ms=lease_ms, partition=partition
         )
+        if wait_ms:
+            response = await self._stub.WaitClaim(
+                wire.WaitClaimRequest(claim=request, wait_ms=wait_ms),
+                timeout=self._timeout + wait_ms / 1000,
+            )
+        else:
+            response = await self._stub.Claim(request, timeout=self._timeout)
         if not response.HasField("record"):
             return None
         return Lease(

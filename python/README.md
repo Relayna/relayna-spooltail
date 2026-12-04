@@ -59,6 +59,11 @@ A browser that already received `T7-running` can resume the same task over SSE w
 - `next` and `commit` let an independent consumer read and checkpoint status records in order.
 - `work_stats(topic, group, partition=..., owner_service=...)` reads queue depth, age, expired leases, and retry rates. `stream_lag(topic, group, partition=...)` reads retained lag and retention-gap state for a stream checkpoint. The filters are optional.
 
+For a bounded wait, use `await client.claim(topic, group, wait_ms=5000)`.
+The default is an immediate claim. A wait adds its duration to the client's
+normal RPC timeout and returns `None` when it expires. Opting in against a
+broker that predates `WaitClaim` returns gRPC `UNIMPLEMENTED`.
+
 For catch-up, use `next_batch(topic, group, limit=32)`. Process the returned `batch.records` in order, then call `await client.commit_batch(batch)`. Pass `count=n` to checkpoint only the first `n` records after their effects are durable. A page with no records needs no commit. The broker persists the cursor, so reconnecting with the same topic, group, and partition resumes from the last commit.
 
 ## Use broker-managed stream assignments

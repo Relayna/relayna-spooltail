@@ -2,6 +2,7 @@
 mod bench_lock;
 #[cfg(feature = "bench-tls")]
 mod bench_tls;
+mod claim_wait;
 mod feedback;
 mod grpc;
 mod journal;
@@ -475,6 +476,8 @@ async fn stats(State(b): State<Broker>) -> Reply {
 
 #[derive(Deserialize)]
 struct ClaimArgs {
+    #[serde(default)]
+    wait_ms: u32,
     lease_ms: i64,
     partition: Option<u32>,
 }
@@ -509,7 +512,7 @@ async fn claim(
     Json(q): Json<ClaimArgs>,
 ) -> Reply {
     Ok(Json(json!(
-        b.run(move |s| s.claim(&topic, &group, q.lease_ms, q.partition))
+        b.claim_work(topic, group, q.lease_ms, q.partition, q.wait_ms)
             .await?
     )))
 }

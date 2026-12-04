@@ -66,6 +66,11 @@ class SpooltailStub(object):
                 request_serializer=spooltail__pb2.ClaimRequest.SerializeToString,
                 response_deserializer=spooltail__pb2.ClaimResponse.FromString,
                 _registered_method=True)
+        self.WaitClaim = channel.unary_unary(
+                '/spooltail.v1.Spooltail/WaitClaim',
+                request_serializer=spooltail__pb2.WaitClaimRequest.SerializeToString,
+                response_deserializer=spooltail__pb2.ClaimResponse.FromString,
+                _registered_method=True)
         self.GetWorkStats = channel.unary_unary(
                 '/spooltail.v1.Spooltail/GetWorkStats',
                 request_serializer=spooltail__pb2.WorkStatsRequest.SerializeToString,
@@ -227,6 +232,12 @@ class SpooltailServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def Claim(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def WaitClaim(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -413,6 +424,11 @@ def add_SpooltailServicer_to_server(servicer, server):
             'Claim': grpc.unary_unary_rpc_method_handler(
                     servicer.Claim,
                     request_deserializer=spooltail__pb2.ClaimRequest.FromString,
+                    response_serializer=spooltail__pb2.ClaimResponse.SerializeToString,
+            ),
+            'WaitClaim': grpc.unary_unary_rpc_method_handler(
+                    servicer.WaitClaim,
+                    request_deserializer=spooltail__pb2.WaitClaimRequest.FromString,
                     response_serializer=spooltail__pb2.ClaimResponse.SerializeToString,
             ),
             'GetWorkStats': grpc.unary_unary_rpc_method_handler(
@@ -702,6 +718,33 @@ class Spooltail(object):
             target,
             '/spooltail.v1.Spooltail/Claim',
             spooltail__pb2.ClaimRequest.SerializeToString,
+            spooltail__pb2.ClaimResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WaitClaim(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/WaitClaim',
+            spooltail__pb2.WaitClaimRequest.SerializeToString,
             spooltail__pb2.ClaimResponse.FromString,
             options,
             channel_credentials,

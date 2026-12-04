@@ -743,6 +743,76 @@ async def managed_stream_membership(directory):
         await expect_error(ConflictError, client.commit_batch(stale_batch))
 
 
+async def blocking_claims(directory):
+    cert, key = identity(directory)
+    config = env(directory, cert, key)
+    config["SPOOLTAIL_SERVICE_QUOTAS"] = '{"limited":{"max_in_flight":1}}'
+    async with (
+        start(config) as (url, port),
+        SpooltailClient(f"localhost:{port}", root_certificates=cert.read_bytes()) as client,
+        httpx.AsyncClient(base_url=url) as http,
+    ):
+        clock = asyncio.get_running_loop().time
+        begin = clock()
+        assert await client.claim("tasks", "group", wait_ms=80) is None
+        assert clock() - begin >= 0.075
+        await expect_error(ValueError, client.claim("tasks", "group", wait_ms=30_001))
+        path = "/topics/tasks/work/group/claim"
+        bad = await http.post(path, json={"lease_ms": 1000, "wait_ms": 30_001})
+        assert bad.status_code == 400
+
+        parked = asyncio.create_task(client.claim("disconnect", "group", wait_ms=2000))
+        await asyncio.sleep(0.05)
+        parked.cancel()
+        await expect_error(asyncio.CancelledError, parked)
+        # Allow the transport to deliver the cancellation before publishing new work.
+        await asyncio.sleep(0.05)
+        await client.publish("disconnect", {"task_id": "cancelled-wait", "event_id": "a"})
+        lease = await client.claim("disconnect", "group")
+        assert lease and lease.generation == 1
+
+        # Both consumers are eligible, but only one may acquire each generation.
+        first = asyncio.create_task(client.claim("tasks", "group", wait_ms=2_000))
+        second = asyncio.create_task(client.claim("tasks", "group", wait_ms=2_000))
+        await asyncio.sleep(0.05)
+        await client.publish("tasks", {"task_id": "task", "event_id": "a"})
+        done, waiting = await asyncio.wait((first, second), timeout=1, return_when=asyncio.FIRST_COMPLETED)
+        assert len(done) == len(waiting) == 1
+        lease = done.pop().result()
+        assert lease is not None
+        begin = clock()
+        await client.settle(lease, SettlementAction.RETRY, delay_ms=100)
+        retried = await asyncio.wait_for(waiting.pop(), timeout=1)
+        assert clock() - begin >= 0.095
+        assert retried and retried.generation > lease.generation
+
+        # A renewal can shorten a lease while an HTTP claim is waiting for its old expiry.
+        http_claim = asyncio.create_task(http.post(path, json={"lease_ms": 1000, "wait_ms": 2000}))
+        await asyncio.sleep(0.05)
+        begin = clock()
+        await client.settle(retried, SettlementAction.RENEW, delay_ms=100)
+        expired = (await asyncio.wait_for(http_claim, timeout=1)).raise_for_status().json()
+        assert clock() - begin >= 0.095
+        assert expired["generation"] > retried.generation
+
+        await client.ensure_partition(1)
+        moved = asyncio.create_task(client.claim("tasks", "other", partition=1, wait_ms=2_000))
+        await asyncio.sleep(0.05)
+        assert not moved.done()
+        await client.move_task("task", 0, 1)
+        assert (await asyncio.wait_for(moved, timeout=1)).partition == 1
+
+        # Service quotas can hide work until a lease on a different topic is released.
+        for topic in ("alpha", "beta"):
+            await client.publish(topic, {"task_id": topic, "event_id": "a"}, owner_service="limited")
+        held = await client.claim("alpha", "workers")
+        assert held and await client.claim("beta", "workers") is None
+        quota_wait = asyncio.create_task(client.claim("beta", "workers", wait_ms=2_000))
+        await asyncio.sleep(0.05)
+        await client.complete(held, "status", {"task_id": "alpha", "event_id": "done", "status": "completed"})
+        assert (await asyncio.wait_for(quota_wait, timeout=1)).record.event["task_id"] == "beta"
+
+
 async def feedback_finalization(directory):
     cert, key = identity(directory)
     config = env(directory, cert, key)
@@ -784,6 +854,8 @@ if __name__ == "__main__":
         asyncio.run(asyncio.wait_for(dead_letter_operations(Path(temp)), timeout=30))
     with tempfile.TemporaryDirectory(prefix="spooltail-managed-sdk-") as temp:
         asyncio.run(asyncio.wait_for(managed_stream_membership(Path(temp)), timeout=30))
+    with tempfile.TemporaryDirectory(prefix="spooltail-wait-claim-") as temp:
+        asyncio.run(asyncio.wait_for(blocking_claims(Path(temp)), timeout=15))
     with tempfile.TemporaryDirectory(prefix="spooltail-finalization-sdk-") as temp:
         asyncio.run(asyncio.wait_for(feedback_finalization(Path(temp)), timeout=30))
     print(

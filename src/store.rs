@@ -214,6 +214,7 @@ impl Drop for WriteTicket {
 }
 
 pub struct Store {
+    pub(crate) claim_waiters: crate::claim_wait::ClaimWaiters,
     pub(crate) db: Connection,
     pub(crate) live: crate::live::LiveTasks,
     // Only for plain address rows that can be rebuilt in order from one synced journal.
@@ -464,6 +465,7 @@ impl Store {
             db,
             dir: dir.to_owned(),
             live: Default::default(),
+            claim_waiters: Default::default(),
             single_journal_index,
             packed,
             space: Space::default(),
@@ -680,6 +682,7 @@ impl Store {
             split.ready.notify_all();
         }
         result?;
+        self.claim_waiters.wake_all();
         Ok(Placement {
             partition: to,
             epoch,
@@ -952,6 +955,11 @@ impl Store {
             split.visible_next += 1;
         }
         // Publish in commit order while the store is locked, including when the caller disconnected.
+        if self.work.lease_limits && frame.completion.is_some() {
+            self.claim_waiters.wake_all();
+        } else {
+            self.claim_waiters.wake(&frame.topic);
+        }
         self.live
             .publish(&frame.topic, task, position.offset, &frame.event);
         Ok(position)
