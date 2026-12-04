@@ -74,15 +74,15 @@ For browser writes, the WebSocket upgrade's `Origin` authority must match its `H
 Pull the Linux amd64 broker image from GitHub Container Registry and use a named volume for its journal and SQLite index.
 
 ```sh
-docker pull ghcr.io/relayna/relayna-spooltail:0.0.7
+docker pull ghcr.io/relayna/relayna-spooltail:0.0.8
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  ghcr.io/relayna/relayna-spooltail:0.0.7
+  ghcr.io/relayna/relayna-spooltail:0.0.8
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm ghcr.io/relayna/relayna-spooltail:0.0.7 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm ghcr.io/relayna/relayna-spooltail:0.0.8 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
 
 The [Helm chart](deploy/helm/spooltail) uses one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC.
 
@@ -93,7 +93,7 @@ helm upgrade --install spooltail deploy/helm/spooltail \
 
 The [broker build workflow](.github/workflows/broker-build.yml) publishes the tested image to GHCR on `broker-v<version>` tag pushes. It publishes the full version, updates the major.minor tag for the newest patch in that series, and updates `latest` for the newest broker version. To publish an existing tag, run the workflow from the default branch with the `broker_tag` input. After the first push, set the package visibility to Public for anonymous pulls. Python SDK releases use separate `v<version>` tags.
 
-The workflow also uploads the image archive and Helm chart as Actions artifacts. For offline use, load the archive with `docker load -i spooltail-broker-0.0.7-linux-amd64.tar.gz` and use the local image tag `relayna-spooltail:0.0.7`. Run the workflow without a tag input to package the selected ref.
+The workflow also uploads the image archive and Helm chart as Actions artifacts. For offline use, load the archive with `docker load -i spooltail-broker-0.0.8-linux-amd64.tar.gz` and use the local image tag `relayna-spooltail:0.0.8`. Run the workflow without a tag input to package the selected ref.
 
 ### Enable gRPC
 

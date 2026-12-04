@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.0.8 - 2026-12-04
+
+### Added
+
+- Wait for work with the `WaitClaim` gRPC method, HTTP `wait_ms`, or the Python client's `claim(..., wait_ms=...)`. Claims wake when work becomes eligible or the wait expires, up to 30 seconds. Delayed retries, lease expiry, and service quotas apply while waiting.
+- Publish broker images to GitHub Container Registry from `broker-v` tags.
+
+### Compatibility
+
+- Immediate claims continue to use the original request and response. Use the 0.0.8 broker and Python client together before enabling blocking claims. The new client receives gRPC `UNIMPLEMENTED` when it requests a blocking claim from an older broker.
+
 ## 0.0.7 - 2026-12-02
 
 ### Added
