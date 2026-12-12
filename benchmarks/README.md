@@ -79,3 +79,17 @@ Each trial seeds an acknowledged prefix and an offline backlog, restarts the bro
 The standard RabbitMQ stream arm uses normal publisher confirms. The synchronous-storage arm uses Linux `chattr +S` on its fresh named volume and verifies that stream segment files inherit the synchronous-write flag. It requires a Docker volume filesystem that supports that attribute. The sync arm tests a stricter local-write configuration. The arms exercise process restarts on one machine with warm caches.
 
 The recorded mixed-payload run includes three trials per arm, with 768 missed records and about 240 live publishes per second. [Raw trial results](durable-replay-results.json)
+
+## Claims after a long work history
+
+Use a release binary to compare claim latency at different counts of already acknowledged jobs. Run from the repository root.
+
+```sh
+cargo build --release --locked
+uv run --script benchmarks/work_claims.py --sizes 1000 10000 100000 --samples 50
+uv run --script benchmarks/work_claims.py --mode partitioned
+```
+
+The driver creates a temporary volume for each size, writes the acceptance suite's journal fixture and lets the broker index it. With the broker stopped, the driver seeds one acknowledged lease per record in a single group. After restart it measures the first empty claim separately. It then reports p50 and p95 for empty claims, queue statistics and successful claims over a reused loopback HTTP connection. Each cycle adds and acknowledges one new job. The partitioned run upgrades the same fixture format to partitioned indexes.
+
+Spooltail caches the prefix of records already leased by each work group, separately for global and partition-scoped reads. The first claim or statistics query after startup can walk that prefix once. Moving a task invalidates the affected destination prefixes. Subsequent claims merge unclaimed records with due retries and expired leases in offset order. Statistics still count outstanding work and dead letters, and an unclaimed gap can limit how far the prefix advances. A lease starts after work selection and the payload read. Allow time for the durable lease commit, network delivery, processing and settlement when choosing its duration.

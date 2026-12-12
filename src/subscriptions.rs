@@ -2,7 +2,7 @@ use crate::{
     journal::Address,
     store::{Problem, Record, RecordLocation, Store, identifier},
     stream_members::StreamAccess,
-    work::record_owner,
+    work::{leased_prefix, record_owner},
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -602,9 +602,14 @@ impl Store {
             self.validate_partition(partition)?;
         }
         self.admit_disk_write(0, false)?;
-        let now = now()?;
-        let tx = self.db.transaction()?;
-        let Some(choice) = self.work.choose(&tx, topic, group, now, partition)? else {
+        let through = leased_prefix(&self.db, topic, group, partition)?;
+        // Borrow the connection immutably so the record can be read through
+        // the same transaction before committing the lease and fairness turn.
+        let tx = self.db.unchecked_transaction()?;
+        let Some(choice) = self
+            .work
+            .choose(&tx, topic, group, now()?, partition, through)?
+        else {
             return Ok(None);
         };
         let offset = choice.offset;
@@ -614,7 +619,8 @@ impl Store {
             .expired
             .then(|| record_owner(&tx, offset))
             .transpose()?;
-        let until = now + lease_ms;
+        let record = self.read(offset)?;
+        let until = now()? + lease_ms;
         tx.execute("INSERT INTO leases VALUES(?,?,?, ?,?, 'pending') ON CONFLICT(topic,name,offset) DO UPDATE SET generation=excluded.generation,visible_at=excluded.visible_at,state='pending'",
                    params![topic,group,offset,generation,until])?;
         tx.commit()?;
@@ -622,7 +628,7 @@ impl Store {
             self.work.note_expiration(topic, group, service, placed);
         }
         Ok(Some(Claim {
-            record: self.read(offset)?,
+            record,
             generation,
             lease_until_ms: until,
             partition,

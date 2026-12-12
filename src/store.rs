@@ -317,6 +317,10 @@ fn migrate(db: &Connection) -> Result<()> {
             topic TEXT NOT NULL, name TEXT NOT NULL, partition INTEGER NOT NULL, offset INTEGER NOT NULL,
             PRIMARY KEY(topic,name,partition));
          CREATE TEMP TABLE appending (task TEXT PRIMARY KEY, partition INTEGER NOT NULL, work_offset INTEGER UNIQUE, reserved_bytes INTEGER NOT NULL);
+         CREATE TEMP TABLE work_prefix (
+            topic TEXT NOT NULL, name TEXT NOT NULL, scope INTEGER NOT NULL, through_offset INTEGER NOT NULL,
+            PRIMARY KEY(topic,name,scope)
+         ) WITHOUT ROWID;
          CREATE TEMP TABLE service_lease_limits (service TEXT PRIMARY KEY, max_in_flight INTEGER NOT NULL) WITHOUT ROWID;",
     )?;
     let mut columns = db.prepare("SELECT name FROM pragma_table_info('task_routes')")?;
@@ -673,6 +677,13 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE records SET work_partition=? WHERE task=?",
+            params![to, task],
+        )?;
+        // An unclaimed record can arrive behind a destination's cached prefix.
+        // Neither the source nor the unscoped order gained any records.
+        tx.execute(
+            "DELETE FROM work_prefix WHERE scope=? AND topic IN
+                (SELECT topic FROM records WHERE task=?)",
             params![to, task],
         )?;
         let result = tx.commit();
