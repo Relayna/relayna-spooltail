@@ -4,6 +4,8 @@ Spooltail is a standalone Rust broker for durable task queues and replayable top
 
 ## Prototype status
 
+The [architecture guide](docs/spooltail-architecture.html) follows a task through the broker, storage and reconnect flow. Open the HTML file locally to explore each step.
+
 The single-node prototype runs one broker process with one persistent directory. It stores events in per-partition journal segments and keeps the shared index, worker leases, and consumer checkpoints in embedded SQLite.
 
 - **Task replay.** Clients resumed from SSE to WebSocket and from WebSocket to SSE across broker restarts. With 800,000 events indexed, the broker replayed zero journal frames at startup and read one event payload to return the selected task’s first missed status.
@@ -12,7 +14,7 @@ The single-node prototype runs one broker process with one persistent directory.
 - **Atomic task completion.** A worker can acknowledge its claim and publish a terminal status in one request. After a crash, retrying the same completion returns the original status offset.
 - **Service and browser listeners.** A broker can serve gRPC over TLS and HTTP/SSE at the same time, using the same journal, leases, cursors, and live notifications.
 
-The [native Python client](#python-client) is distributed through GitHub Releases. Replication and failover, physical storage reclamation, and an adapter for the existing Relayna SDK remain open. The [local RabbitMQ and Redis benchmark](benchmarks/README.md) compares status recovery and task completion with the Relayna SDK. A [random-read benchmark](benchmarks/random-reads.md) measures latest status and recent history by task ID. AKS measurements remain open. See the [acceptance cases and benchmark plan](docs/expectations.md).
+The [native Python client](#python-client) is distributed through GitHub Releases. Replication, failover, general work-topic payload reclamation and an adapter for the existing Relayna SDK remain open. [Audit-only topics](#retire-expired-audit-only-payloads) support payload retirement. The [local RabbitMQ and Redis benchmark](benchmarks/README.md) compares status recovery and task completion with the Relayna SDK. A [random-read benchmark](benchmarks/random-reads.md) measures latest status and recent history by task ID. AKS measurements remain open. See the [acceptance cases and benchmark plan](docs/expectations.md).
 
 ## Run the prototype
 
@@ -20,10 +22,23 @@ Use a Unix host with a Rust toolchain (tested with 1.95). Build and start the br
 
 ```sh
 cargo build --release --locked
+./target/release/spooltail --help
 SPOOLTAIL_DATA=./data SPOOLTAIL_LISTEN=127.0.0.1:7474 ./target/release/spooltail
 ```
 
-In another terminal, publish two records and resume after the first. The terminal status closes this subscription.
+### Run a worker and resume its task
+
+In another terminal in this checkout, run the [worker example](examples/worker.py) with Python 3.11 or later. It uses HTTP and the Python standard library.
+
+```sh
+python3 examples/worker.py
+```
+
+Each run publishes a task to an isolated demo topic, waits up to five seconds for a claim, publishes a running status and atomically completes the lease with the result. The example reconnects over SSE with the last seen event ID, `started`. Expect the claim and completion offsets followed by `event: ready` and one `event: status` with `id: done`. For an async gRPC worker, see the [Python SDK example](python/README.md#use-the-client).
+
+### Try replay with curl or WebSocket
+
+Publish two records and resume after the first. The terminal status closes this subscription.
 
 ```sh
 curl -sS -H 'Content-Type: application/json' http://127.0.0.1:7474/topics/status/records \
@@ -39,7 +54,7 @@ For the same replay over WebSocket, connect to `ws://127.0.0.1:7474/ws` and send
 {"op":"subscribe","topic":"status","task_id":"T7","after":"E41"}
 ```
 
-Both transports send `ready` and then the original `E42` payload. A WebSocket wraps it as `{"type":"status","topic":"status","task_id":"T7","data":{...}}`. A terminal event ends that task’s subscription. Other subscriptions on the socket continue. Resuming from the latest retained event written by atomic task completion returns `ready` and ends the subscription without repeating the result. Clients can read latest status to recover the terminal result. A browser SSE client should close its EventSource after a terminal event or an explicit gap.
+Both transports send `ready` and then the original `E42` payload. A WebSocket wraps it as `{"type":"status","topic":"status","task_id":"T7","data":{...}}`. A terminal event ends that task’s subscription. Other subscriptions on the socket continue. Resuming from the latest retained event written by atomic task completion returns `ready` and ends the subscription without repeating the result. Clients can read latest status to recover the terminal result. A browser SSE client should close its EventSource after a terminal event or an explicit gap. If a saved cursor may already point to the terminal event, read `/latest` before reopening the stream. After a gap, fetch `/history` without a cursor to include the earliest retained event. Resume from the last event you processed.
 
 ### Send feedback to a running task
 
@@ -132,7 +147,7 @@ History and subscriptions take the same exclusive event ID cursor as HTTP/SSE. A
 
 ## Python client
 
-Install the `relayna-spooltail` wheel from [GitHub Releases](https://github.com/sarattha/relayna-spooltail/releases). The [Python SDK quickstart](python/README.md) shows how to install it into a Relayna environment and use the native client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](python/README.md#choosing-a-replay-reader).
+Install the `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](python/README.md) shows how to install it into a Relayna environment and use the native client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](python/README.md#choosing-a-replay-reader).
 
 ### Relayna task services
 
@@ -176,6 +191,24 @@ immediate.
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. For the offline retention experiment, stop the broker and run `SPOOLTAIL_DATA=./data ./target/release/spooltail expire-before status 42`. This sets a logical floor for readers. Lease state and physical bytes are retained.
 
 Identifiers are scoped by topic and task. Retrying an unchanged JSON event with the same ID returns its original offset. Reusing that ID with a different payload returns HTTP 409. This prototype’s HTTP routes are experimental. Use loopback and synthetic inputs while it lacks authentication and a released SDK adapter.
+
+### Handle request errors
+
+HTTP errors carry a stable `code` and a human-readable `error`. For example, a failed acknowledgement can return HTTP 409 with `{"code":"stale_lease","error":"lease expired, settled or superseded"}`. Branch on the code. Message wording may change.
+
+| Status | Code | Recovery |
+| --- | --- | --- |
+| 400 | `invalid_argument` | Check the request body, path and query parameters. Both JSON type errors and out-of-range values use 400. |
+| 404 / 405 | `not_found` / `method_not_allowed` | Check the resource, route and HTTP method. |
+| 409 | `stale_lease` | Stop work on that lease. Only an active lease can settle the task. |
+| 409 | `feedback_pending` | Resolve newer feedback before sealing again. |
+| 409 | `conflict` | Check the event payload, generation or checkpoint before retrying. |
+| 410 | `cursor_gap` | Read `earliest_event_id` and recover from retained history. It can be null. |
+| 413 / 415 | `payload_too_large` / `unsupported_media_type` | Keep the HTTP body within 1 MiB and send JSON with `Content-Type: application/json`. |
+| 429 | `service_quota` | Back off and retry when the service has capacity. |
+| 500 / 503 | `storage_failure` / `disk_capacity` | Inspect storage and free disk space before retrying with the same event ID. |
+
+gRPC lease failures use `FAILED_PRECONDITION` with `spooltail-conflict: stale-lease` trailing metadata. The Python client raises `StaleLeaseError`, including with older brokers that send only the original lease error messages.
 
 ### Configure audit input retention
 

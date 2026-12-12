@@ -36,6 +36,9 @@ pub enum Problem {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    // Keep the original messages for clients predating the stale-lease code.
+    #[error("{0}")]
+    StaleLease(&'static str),
     #[error("newer feedback must be resolved before finalizing")]
     FeedbackPending,
     #[error("cursor unavailable")]

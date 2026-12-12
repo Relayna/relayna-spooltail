@@ -114,7 +114,7 @@ pub(crate) async fn seal(
 }
 
 fn stale_lease() -> anyhow::Error {
-    Problem::Conflict("no active matching lease for this task".into()).into()
+    Problem::StaleLease("no active matching lease for this task").into()
 }
 
 struct Seal {

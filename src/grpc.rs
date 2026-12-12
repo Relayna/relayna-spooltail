@@ -85,6 +85,14 @@ fn status(error: anyhow::Error) -> Status {
         Some(Problem::Missing) => Status::not_found(error.to_string()),
         Some(Problem::Invalid(_)) => Status::invalid_argument(error.to_string()),
         Some(Problem::Conflict(_)) => Status::failed_precondition(error.to_string()),
+        Some(Problem::StaleLease(_)) => {
+            let mut status = Status::failed_precondition(error.to_string());
+            status.metadata_mut().insert(
+                "spooltail-conflict",
+                MetadataValue::from_static("stale-lease"),
+            );
+            status
+        }
         Some(Problem::FeedbackPending) => {
             let mut status = Status::failed_precondition(error.to_string());
             status.metadata_mut().insert(

@@ -195,7 +195,8 @@ async def exercise(directory, messages, stub):
             settle.action = messages.SETTLEMENT_ACTION_RETRY
             settle.delay_ms = 0
             await api.Settle(settle, timeout=5)
-            await rejected(codes.FAILED_PRECONDITION, api.Settle(settle, timeout=5))
+            stale = await rejected(codes.FAILED_PRECONDITION, api.Settle(settle, timeout=5))
+            assert dict(stale.trailing_metadata())["spooltail-conflict"] == "stale-lease"
             new_lease = await api.Claim(claim, timeout=5)
             assert new_lease.generation > lease.generation
 

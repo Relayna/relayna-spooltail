@@ -76,7 +76,7 @@ impl WorkLease {
             |row| row.get(0),
         )?;
         if !active {
-            return Err(Problem::Conflict("no active matching lease for this task".into()).into());
+            return Err(Problem::StaleLease("no active matching lease for this task").into());
         }
         Ok(())
     }
@@ -667,7 +667,7 @@ impl Store {
             "UPDATE leases SET state=?,visible_at=?,generation=generation+? WHERE topic=? AND name=? AND offset=? AND generation=? AND visible_at>? AND state='pending' AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=?)",
             params![target,now+delay_ms,i64::from(action=="retry"),topic,group,offset,generation,now,offset])?;
         if changed == 0 {
-            return Err(Problem::Conflict("lease expired, settled or superseded".into()).into());
+            return Err(Problem::StaleLease("lease expired, settled or superseded").into());
         }
         if self.work.lease_limits {
             self.claim_waiters.wake_all();

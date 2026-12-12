@@ -5,6 +5,7 @@ mod bench_tls;
 mod claim_wait;
 mod feedback;
 mod grpc;
+mod http_errors;
 mod journal;
 mod live;
 mod packing;
@@ -29,6 +30,7 @@ use axum::{
     },
     routing::{delete, get, post, put},
 };
+use http_errors::{ApiError, error_body};
 use live::Delivery;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -101,62 +103,6 @@ impl Broker {
     }
 }
 
-struct ApiError(anyhow::Error);
-impl From<anyhow::Error> for ApiError {
-    fn from(e: anyhow::Error) -> Self {
-        Self(e)
-    }
-}
-
-fn error_body(e: &anyhow::Error) -> (StatusCode, &'static str, Value) {
-    match e.downcast_ref::<Problem>() {
-        Some(Problem::Gap { earliest }) => (
-            StatusCode::GONE,
-            "gap",
-            json!({"earliest_event_id":earliest}),
-        ),
-        Some(Problem::Invalid(_)) => (
-            StatusCode::BAD_REQUEST,
-            "error",
-            json!({"error":e.to_string()}),
-        ),
-        Some(Problem::Conflict(_)) => (
-            StatusCode::CONFLICT,
-            "error",
-            json!({"error":e.to_string()}),
-        ),
-        Some(Problem::FeedbackPending) => (
-            StatusCode::CONFLICT,
-            "error",
-            json!({"error":e.to_string(),"code":"feedback_pending"}),
-        ),
-        Some(Problem::Capacity) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "error",
-            json!({"error":e.to_string()}),
-        ),
-        Some(Problem::ServiceQuota) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "error",
-            json!({"error":e.to_string()}),
-        ),
-        Some(Problem::Missing) => (StatusCode::NOT_FOUND, "error", json!({"error":"not found"})),
-        None => {
-            eprintln!("broker error: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "error",
-                json!({"error":"broker storage failure"}),
-            )
-        }
-    }
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (code, _, data) = error_body(&self.0);
-        (code, Json(data)).into_response()
-    }
-}
 type Reply = Result<Json<Value>, ApiError>;
 type Parts = Path<(String, String)>;
 
@@ -828,23 +774,58 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
+const USAGE: &str = "Usage: spooltail [--help | --version | expire-before TOPIC FIRST_OFFSET]";
+
+const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
+
+Commands
+  -h, --help                       Show this help without opening broker storage
+  -V, --version                    Print the broker version
+  expire-before TOPIC FIRST_OFFSET Advance a topic's replay floor while offline
+
+Environment
+  SPOOLTAIL_DATA             Persistent directory (default ./data)
+  SPOOLTAIL_LISTEN           HTTP, SSE and WebSocket address (default 127.0.0.1:7474)
+  SPOOLTAIL_GRPC_LISTEN      Optional gRPC address (TLS enabled by default)
+  SPOOLTAIL_GRPC_TLS_CERT    PEM certificate chain
+  SPOOLTAIL_GRPC_TLS_KEY     PEM private key
+  SPOOLTAIL_DASHBOARD        Set to 1 to serve /dashboard/ for trusted operators
+
+Example
+  SPOOLTAIL_DATA=./data spooltail
+
+See README.md for retention, partitioning, gRPC and worker setup.";
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--version"] {
-        println!("spooltail {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-
+    // Parse commands before opening storage. Even opening a volume can recover
+    // journal data, migrate schemas or take the running broker's writer lock.
+    let expire = match args.as_slice() {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}\n\n{HELP}");
+            return Ok(());
+        }
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("spooltail {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [cmd, topic, first] if cmd == "expire-before" => {
+            identifier(topic)?;
+            let first: i64 = first
+                .parse()
+                .context("FIRST_OFFSET must be a positive integer")?;
+            anyhow::ensure!(first > 0, "FIRST_OFFSET must be a positive integer");
+            Some((topic, first))
+        }
+        [] => None,
+        _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
+    };
     let dir = std::env::var("SPOOLTAIL_DATA").unwrap_or_else(|_| "data".into());
     let mode = std::env::var("SPOOLTAIL_INDEX_MODE").ok();
     let mut store = Store::open_mode(DiskPath::new(&dir), mode.as_deref())?;
-    match args.as_slice() {
-        [cmd, topic, first] if cmd == "expire-before" => {
-            return store.expire_before(topic, first.parse()?);
-        }
-        [] => {}
-        _ => anyhow::bail!("usage: spooltail [--version | expire-before TOPIC FIRST_OFFSET]"),
+    if let Some((topic, first)) = expire {
+        return store.expire_before(topic, first);
     }
     read_service_rules(&mut store)?;
     work::configure(&mut store)?;
@@ -951,6 +932,9 @@ async fn main() -> Result<()> {
     #[cfg(feature = "bench-transports")]
     let app = app.route("/bench/ping", get(|| async { StatusCode::NO_CONTENT }));
     let app = app
+        .layer(axum::middleware::map_response(
+            http_errors::normalize_rejection,
+        ))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(broker);
     #[cfg(all(feature = "bench-transports", unix))]
