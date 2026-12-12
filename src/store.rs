@@ -970,7 +970,7 @@ impl Store {
         if self.work.lease_limits && frame.completion.is_some() {
             self.claim_waiters.wake_all();
         } else {
-            self.claim_waiters.wake(&frame.topic);
+            self.claim_waiters.appended(&frame.topic, partition);
         }
         self.live
             .publish(&frame.topic, task, position.offset, &frame.event);
