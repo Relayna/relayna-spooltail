@@ -225,15 +225,18 @@ def _translate_conflict(stale_detail: str | None = None, *, cursor: str | None =
     except grpc.aio.AioRpcError as error:
         if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
             raise
-        # The v1 broker reports lease failures and other conflicts with the
-        # same status code. Preserve other preconditions as generic conflicts.
         detail = error.details()
-        if stale_detail is not None and detail == stale_detail:
-            raise StaleLeaseError(detail) from error
         metadata = dict(error.trailing_metadata() or ())
-        if metadata.get("spooltail-conflict") == "feedback-pending":
+        conflict = metadata.get("spooltail-conflict")
+        # Older brokers have no stale-lease metadata. Only fall back to their
+        # exact message for lease operations and never override a typed reason.
+        if conflict == "stale-lease" or (
+            conflict is None and stale_detail is not None and detail == stale_detail
+        ):
+            raise StaleLeaseError(detail) from error
+        if conflict == "feedback-pending":
             raise FeedbackPendingError(detail) from error
-        if metadata.get("spooltail-conflict") == "cursor-gap":
+        if conflict == "cursor-gap":
             earliest = metadata.get("spooltail-earliest-event-id-bin")
             raise CursorGapError(cursor, earliest.decode("utf-8") if earliest is not None else None) from error
         raise ConflictError(detail) from error

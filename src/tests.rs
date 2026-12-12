@@ -387,7 +387,7 @@ fn delayed_retry_has_no_active_completion_lease() -> Result<()> {
         let err = store.complete(lease, "status", event).unwrap_err();
         assert!(matches!(
             err.downcast_ref::<Problem>(),
-            Some(Problem::Conflict(_))
+            Some(Problem::StaleLease(_))
         ));
     }
     assert!(store.page("status", "T7", 0)?.is_empty());

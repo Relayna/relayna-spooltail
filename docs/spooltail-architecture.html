@@ -1,14 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spooltail architecture · Relayna</title>
 <style>
-#spooltail-map { color:var(--foreground,CanvasText); font-family:var(--font-sans,system-ui); --edge:color-mix(in srgb,currentColor 38%,transparent); --rule:color-mix(in srgb,currentColor 20%,transparent); --broker:var(--chart-2,Highlight); }
+:root { color-scheme:light dark; }
+body { max-width:1120px; margin:0 auto; padding:clamp(16px,4vw,48px); }
+
+#spooltail-map { color:var(--foreground,CanvasText); line-height:1.5; overflow-wrap:anywhere; --muted:color-mix(in srgb,CanvasText 74%,Canvas); font-family:var(--font-sans,system-ui); --edge:color-mix(in srgb,currentColor 38%,transparent); --rule:color-mix(in srgb,currentColor 20%,transparent); --broker:var(--chart-2,#177e73); }
 #spooltail-map * { box-sizing:border-box; }
-#spooltail-map h2,#spooltail-map h3,#spooltail-map p { margin:0; }
-#spooltail-map h2 { font-size:1.18em; font-weight:500; }
-#spooltail-map h3,#spooltail-map strong { font-size:1em; font-weight:500; }
-#spooltail-map .scope,#spooltail-map small { font-size:.86em; }
-#spooltail-map .scope { white-space:nowrap; color:var(--muted-foreground,GrayText); }
+#spooltail-map h1,#spooltail-map h2,#spooltail-map p { margin:0; }
+#spooltail-map h1 { font-size:1.5em; font-weight:650; }
+#spooltail-map h2,#spooltail-map strong { font-size:1em; font-weight:620; }
+#spooltail-map .scope,#spooltail-map small { font-size:.92em; }
+#spooltail-map .scope { color:var(--muted-foreground,var(--muted)); }
 #spooltail-map .clients { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px; }
 #spooltail-map .clients div { padding-top:6px;border-top:1px solid var(--edge); }
-#spooltail-map small { display:block;margin-top:3px;color:var(--muted-foreground,GrayText); }
+#spooltail-map small { display:block;margin-top:3px;color:var(--muted-foreground,var(--muted)); }
 #spooltail-map .title { display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px; }
 #spooltail-map .bus { width:100%;height:30px;display:block;color:var(--edge); }
 #spooltail-map .bus path { fill:none;stroke:currentColor;stroke-width:1.2;vector-effect:non-scaling-stroke; }
@@ -17,15 +26,15 @@
 #spooltail-map .broker .title { margin-bottom:8px; }
 #spooltail-map .pair { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px; }
 #spooltail-map .storage { border:1px dashed var(--edge);border-radius:5px;padding:10px 16px 12px; }
-#spooltail-map .storage h3 { margin-bottom:8px; }
+#spooltail-map .storage h2 { margin-bottom:8px; }
 #spooltail-map .store { border-top:2px solid var(--rule);padding-top:6px; }
 #spooltail-map .paths { margin-top:14px; }
 #spooltail-map details { border-bottom:1px solid var(--rule); }
-#spooltail-map summary { padding:8px 0;cursor:pointer; }
-#spooltail-map summary:focus-visible { outline:2px solid var(--ring,Highlight); }
+#spooltail-map summary { padding:11px 0;cursor:pointer;font-weight:560; }
+#spooltail-map summary:focus-visible { outline:2px solid var(--ring,currentColor);outline-offset:2px; }
 #spooltail-map ol { margin:0 0 10px 1.5em;padding:0; }
 #spooltail-map li + li { margin-top:4px; }
-@media(max-width:520px){
+@media(max-width:720px){
   #spooltail-map .clients { grid-template-columns:1fr 1fr;gap:8px 14px; }
   #spooltail-map .wide { display:none; }
   #spooltail-map .compact { display:block; }
@@ -33,26 +42,28 @@
   #spooltail-map .broker,#spooltail-map .storage { padding:10px 12px; }
 }
 </style>
-<section id="spooltail-map" aria-label="Current Spooltail architecture">
-  <div class="title"><h2>Spooltail architecture</h2><span class="scope">Single-node prototype</span></div>
-  <div class="clients" aria-label="Client roles">
+</head>
+<body>
+<main id="spooltail-map">
+  <div class="title"><h1>Spooltail architecture</h1><span class="scope">Single-node prototype</span></div>
+  <div class="clients" role="group" aria-label="Client roles">
     <div><strong>Producer</strong><small>Publish a task or status event</small></div>
-    <div><strong>Worker</strong><small>Claim, settle or complete a task</small></div>
+    <div><strong>Worker</strong><small>Claim work, retry or complete a task</small></div>
     <div><strong>Service or browser</strong><small>Read status, replay history or follow a task</small></div>
     <div><strong>Stream consumer</strong><small>Read the next record and commit a group offset</small></div>
   </div>
   <svg class="bus wide" viewBox="0 0 800 30" preserveAspectRatio="none" aria-hidden="true"><path d="M100 2 V14 H700 V2 M300 2 V14 M500 2 V14 M400 14 V29 M395 24 L400 29 L405 24"/></svg>
   <svg class="bus compact" viewBox="0 0 400 30" preserveAspectRatio="none" aria-hidden="true"><path d="M100 2 V14 H300 V2 M200 14 V29 M195 24 L200 29 L205 24"/></svg>
   <div class="broker">
-    <div class="title"><h3>Spooltail broker</h3><span class="scope">One Rust process · Axum / Tokio</span></div>
+    <div class="title"><h2>Spooltail broker</h2><span class="scope">One Rust process · Axum / Tokio</span></div>
     <div class="pair">
-      <div><strong>HTTP operations</strong><small>Publish, look up a task, manage leases and advance group cursors. Store access shares one mutex.</small></div>
-      <div><strong>SSE and WebSocket subscriptions</strong><small>Replay indexed task events, then share new committed events. A reader that falls behind resumes from its own journal offset.</small></div>
+      <div><strong>HTTP and gRPC operations</strong><small>Publish, look up tasks, manage leases and advance group cursors. The Python SDK uses gRPC.</small></div>
+      <div><strong>SSE, WebSocket and gRPC subscriptions</strong><small>Replay indexed task events, then follow new commits. Each reader uses its own last event ID to resume.</small></div>
     </div>
   </div>
   <svg class="bus" viewBox="0 0 800 30" preserveAspectRatio="none" aria-hidden="true"><path d="M400 1 V29 M395 6 L400 1 L405 6 M395 24 L400 29 L405 24"/></svg>
   <div class="storage">
-    <h3>Persistent data directory</h3>
+    <h2>Persistent data directory</h2>
     <div class="pair">
       <div class="store"><strong>SQLite index and subscription state</strong><small>Task and event IDs map to offsets and segment locations. SQLite also holds work leases, group cursors and retention floors.</small></div>
       <div class="store"><strong>Append-only journal segments</strong><small>Checksummed frames hold event payloads. A terminal completion frame also records the lease it acknowledges.</small></div>
@@ -60,7 +71,7 @@
   </div>
   <div class="paths">
     <details open>
-      <summary>Follow a random status read</summary>
+      <summary>Look up the latest task status</summary>
       <ol>
         <li>The caller sends the topic and task ID to <code>/latest</code>.</li>
         <li>SQLite locates the latest retained record. The broker reads that frame from the journal and verifies its checksum.</li>
@@ -68,20 +79,30 @@
       </ol>
     </details>
     <details>
-      <summary>Follow an atomic task completion</summary>
+      <summary>Wait for work and claim a task</summary>
+      <ol>
+        <li>The worker calls <code>claim(..., wait_ms=5000)</code> in Python, <code>WaitClaim</code> over gRPC or the HTTP claim route with <code>wait_ms</code>. Omit the wait for an immediate claim.</li>
+        <li>If nothing is eligible, the broker waits up to 30 seconds for a change, a delayed retry or an expiring lease. A timeout returns an empty claim.</li>
+        <li>The broker records a lease for the chosen work group. The worker uses the offset and generation to renew, retry, settle or complete the task.</li>
+      </ol>
+    </details>
+    <details>
+      <summary>Complete a task atomically</summary>
       <ol>
         <li>The worker submits its work offset, lease generation and terminal status event.</li>
-        <li>The broker validates the lease and flushes the completion frame to the journal. One SQLite transaction indexes the status and marks the lease done.</li>
+        <li>The broker validates the lease and flushes the completion frame to the journal. The broker records the terminal status and marks the lease done before replying.</li>
         <li>After commit, the broker wakes task subscribers and returns the status offset. An exact retry returns that same offset.</li>
       </ol>
     </details>
     <details>
-      <summary>Follow a subscriber after reconnect</summary>
+      <summary>Resume a subscription after reconnecting</summary>
       <ol>
         <li>The client supplies its last event ID through SSE or WebSocket. A fresh subscription starts at the first retained event for the task.</li>
-        <li>The broker subscribes to live commits and replays retained records after that ID. An unknown or expired ID produces a gap.</li>
-        <li>Once caught up, the subscriber waits for the next commit. A terminal status ends that task’s subscription.</li>
+        <li>The broker subscribes to live commits and replays retained records after that ID. An unknown or expired ID produces a gap. To recover, close the feed and fetch history without a cursor, including the earliest retained event.</li>
+        <li>Once caught up, the subscriber waits for the next commit. A terminal status ends that task’s subscription. A client resuming from the final atomic completion gets only <code>ready</code>. Fetch <code>/latest</code> to recover the result.</li>
       </ol>
     </details>
   </div>
-</section>
+</main>
+</body>
+</html>

@@ -29,6 +29,7 @@ from relayna_spooltail import (
     StaleLeaseError,
     SubscriptionError,
 )
+from relayna_spooltail.client import _translate_conflict
 
 
 async def expect_error(expected, operation):
@@ -37,6 +38,68 @@ async def expect_error(expected, operation):
     except expected as error:
         return error
     raise AssertionError(f"expected {expected.__name__}")
+
+
+def conflict_compatibility():
+    legacy = "lease expired, settled or superseded"
+    for reason, detail, expected in [
+        (None, legacy, StaleLeaseError),
+        (None, "unrelated", ConflictError),
+        ("stale-lease", "different wording", StaleLeaseError),
+        ("feedback-pending", legacy, FeedbackPendingError),
+        ("unknown-reason", legacy, ConflictError),
+    ]:
+        metadata = grpc.aio.Metadata()
+        if reason:
+            metadata.add("spooltail-conflict", reason)
+        try:
+            with _translate_conflict(legacy):
+                raise grpc.aio.AioRpcError(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    trailing_metadata=metadata,
+                    details=detail,
+                )
+        except ConflictError as error:
+            assert type(error) is expected
+        else:
+            raise AssertionError("expected a conflict")
+
+
+async def http_errors(http):
+    queue = "/topics/empty/work/workers"
+    claim = queue + "/claim"
+
+    def check(response, status=400, code="invalid_argument"):
+        assert response.status_code == status, response
+        assert response.headers["content-type"] == "application/json"
+        data = response.json()
+        assert data["code"] == code and data["error"], data
+
+    for body in [
+        {},
+        {"lease_ms": 0},
+        {"lease_ms": 1000, "wait_ms": -1},
+        {"lease_ms": 1000, "wait_ms": 30001},
+    ]:
+        check(await http.post(claim, json=body))
+    headers = {"content-type": "application/json"}
+    check(await http.post(claim, content="{", headers=headers))
+    check(await http.post(claim, content="{}"), 415, "unsupported_media_type")
+    check(await http.post(claim, json={"data": "x" * 2**20}), 413, "payload_too_large")
+    wrong_method = await http.get(claim)
+    check(wrong_method, 405, "method_not_allowed")
+    assert "POST" in wrong_method.headers["allow"]
+    check(await http.get("/unknown-route"), 404, "not_found")
+    check(await http.get(queue + "/stats?partition=bad"))
+    check(await http.get(queue + "/dead-letters/abc"))
+    check(await http.get("/topics/empty/tasks/unknown/latest"), 404, "not_found")
+    stale = await http.post(
+        queue + "/settle", json={"offset": 1, "generation": 1, "action": "ack"}
+    )
+    check(stale, 409, "stale_lease")
+    gap = await http.get("/topics/empty/tasks/unknown/history?after=missing")
+    check(gap, 410, "cursor_gap")
+    assert gap.json()["earliest_event_id"] is None
 
 
 async def exercise(directory):
@@ -67,6 +130,7 @@ async def exercise(directory):
             assert error.code() == grpc.StatusCode.UNAVAILABLE
 
         await client.ping()
+        await http_errors(http)
         assert await client.latest("status", task_id) is None
         assert await client.claim("work", "workers") is None
         async with SpooltailClient(
@@ -849,6 +913,7 @@ async def feedback_finalization(directory):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--audit-crash"]:
         audit_crash_child(Path(sys.argv[2]), sys.argv[3])
+    conflict_compatibility()
     with tempfile.TemporaryDirectory(prefix="spooltail-python-sdk-") as temp:
         asyncio.run(asyncio.wait_for(exercise(Path(temp)), timeout=30))
     with tempfile.TemporaryDirectory(prefix="spooltail-partition-sdk-") as temp:

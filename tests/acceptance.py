@@ -11,6 +11,7 @@ import os
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zlib
@@ -79,6 +80,37 @@ class Broker:
         return self.request(
             f"/topics/{topic}/records", {"task_id": task, "event_id": eid, **fields}
         )["offset"]
+
+
+def cli_validation(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "unused"
+        env = {**os.environ, "SPOOLTAIL_DATA": str(data)}
+        for args, success, message in [
+            (["--help"], True, "SPOOLTAIL_LISTEN"),
+            (["-h"], True, "expire-before"),
+            (["--version"], True, "spooltail "),
+            (["--bogus"], False, "Usage: spooltail"),
+            (["expire-before", "work"], False, "Usage: spooltail"),
+            (["expire-before", "", "1"], False, "identifier"),
+            (["expire-before", "work", "-1"], False, "FIRST_OFFSET"),
+            (["expire-before", "work", "bad"], False, "FIRST_OFFSET"),
+        ]:
+            result = subprocess.run(
+                [binary, *args], env=env, capture_output=True, text=True, timeout=5
+            )
+            assert (result.returncode == 0) == success, result
+            assert message in (result.stdout if success else result.stderr), result
+            assert not data.exists(), f"{args} opened broker storage"
+
+
+def quickstart(broker):
+    example = Path(__file__).resolve().parents[1] / "examples" / "worker.py"
+    output = subprocess.check_output(
+        [sys.executable, example, f"http://{broker.address}"], text=True, timeout=15
+    )
+    assert "event: ready" in output and "event: status" in output, output
+    assert [line for line in output.splitlines() if line.startswith("id: ")] == ["id: done"]
 
 
 def sse_event(response):
@@ -1197,6 +1229,8 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=Path("target/release/spooltail"))
     parser.add_argument("--events", type=int, default=1000)
     args = parser.parse_args()
+    cli_validation(args.binary.resolve())
+    print("PASS: help and invalid CLI arguments leave broker storage untouched")
     if args.events < 2:
         parser.error("--events must be at least 2")
     with tempfile.TemporaryDirectory() as path:
@@ -1219,6 +1253,7 @@ if __name__ == "__main__":
             if (directory / "partition-indexes").exists():
                 crash_after_partition_commit(broker)
             native_dead_letters(broker)
+            quickstart(broker)
             print(
                 f"PASS: {args.events:,} fixture events; sample WebSocket resume {latency:.2f} ms; "
                 "both transport directions, independent groups, lease fencing, write/ack crash, "
