@@ -30,6 +30,8 @@ pub struct DeadLetterSummary {
     pub generation: i64,
     #[serde(skip_serializing_if = "crate::store::is_zero")]
     pub partition: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -38,6 +40,8 @@ pub struct DeadLetter {
     pub generation: i64,
     #[serde(skip_serializing_if = "crate::store::is_zero")]
     pub partition: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -635,6 +639,7 @@ impl Store {
         }))
     }
 
+    #[cfg(test)]
     pub fn settle(
         &mut self,
         topic: &str,
@@ -644,6 +649,36 @@ impl Store {
         action: &str,
         delay_ms: i64,
     ) -> Result<()> {
+        self.apply_settlement(
+            topic,
+            group,
+            &crate::Settlement {
+                offset,
+                generation,
+                action: action.into(),
+                delay_ms,
+                reason: None,
+            },
+        )
+    }
+
+    pub(crate) fn apply_settlement(
+        &mut self,
+        topic: &str,
+        group: &str,
+        request: &crate::Settlement,
+    ) -> Result<()> {
+        let action = request.action.as_str();
+        let (offset, generation, delay_ms) = (request.offset, request.generation, request.delay_ms);
+        let reason = request.reason.as_deref();
+        if reason.is_some_and(|text| {
+            action != "dead-letter" || text.trim().is_empty() || text.len() > 1024
+        }) {
+            return Err(Problem::Invalid(
+                "reason requires dead-letter and 1..1024 bytes of nonblank text".into(),
+            )
+            .into());
+        }
         self.ensure_writable()?;
         valid_group(topic, group)?;
         if !(0..=3_600_000).contains(&delay_ms) {
@@ -663,12 +698,19 @@ impl Store {
         };
         let now = now()?;
         // Retry relinquishes this generation immediately, even when the retry is delayed.
-        let changed=self.db.execute(
+        let tx = self.db.transaction()?;
+        let changed=tx.execute(
             "UPDATE leases SET state=?,visible_at=?,generation=generation+? WHERE topic=? AND name=? AND offset=? AND generation=? AND visible_at>? AND state='pending' AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=?)",
             params![target,now+delay_ms,i64::from(action=="retry"),topic,group,offset,generation,now,offset])?;
         if changed == 0 {
             return Err(Problem::StaleLease("lease expired, settled or superseded").into());
         }
+        if let Some(text) = reason {
+            tx.execute("INSERT INTO dead_letter_reasons(offset,name,generation,reason) VALUES(?,?,?,?)
+                ON CONFLICT(offset,name) DO UPDATE SET generation=excluded.generation,reason=excluded.reason",
+                params![offset,group,generation,text])?;
+        }
+        tx.commit()?;
         if self.work.lease_limits {
             self.claim_waiters.wake_all();
         } else if matches!(action, "retry" | "renew") {
@@ -694,8 +736,9 @@ impl Store {
             return Err(Problem::Invalid("after must be nonnegative".into()).into());
         }
         let mut statement = self.db.prepare_cached(
-            "SELECT l.offset,r.task,r.event_id,l.generation,r.work_partition
+            "SELECT l.offset,r.task,r.event_id,l.generation,r.work_partition,d.reason
              FROM leases l JOIN records r ON r.offset=l.offset AND r.topic=l.topic
+             LEFT JOIN dead_letter_reasons d ON d.offset=l.offset AND d.name=l.name AND d.generation=l.generation
              WHERE l.topic=? AND l.name=? AND l.offset>? AND l.state='dead'
              ORDER BY l.offset LIMIT ?",
         )?;
@@ -707,6 +750,7 @@ impl Store {
                     event_id: row.get(2)?,
                     generation: row.get(3)?,
                     partition: row.get(4)?,
+                    reason: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -718,15 +762,16 @@ impl Store {
         if offset <= 0 {
             return Err(Problem::Invalid("offset must be positive".into()).into());
         }
-        let (generation, partition) = self
+        let (generation, partition, reason) = self
             .db
             .prepare_cached(
-                "SELECT l.generation,r.work_partition
+                "SELECT l.generation,r.work_partition,d.reason
                  FROM leases l JOIN records r ON r.offset=l.offset AND r.topic=l.topic
+                 LEFT JOIN dead_letter_reasons d ON d.offset=l.offset AND d.name=l.name AND d.generation=l.generation
                  WHERE l.topic=? AND l.name=? AND l.offset=? AND l.state='dead'",
             )?
             .query_row(params![topic, group, offset], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .optional()?
             .ok_or(Problem::Missing)?;
@@ -734,6 +779,7 @@ impl Store {
             record: self.read(offset)?,
             generation,
             partition,
+            reason,
         })
     }
 
@@ -767,6 +813,10 @@ impl Store {
         if changed == 0 {
             return Err(Problem::Conflict("no dead letter matches this generation".into()).into());
         }
+        tx.execute(
+            "DELETE FROM dead_letter_reasons WHERE offset=? AND name=? AND generation=?",
+            params![offset, group, generation],
+        )?;
         // Commit the receipt with the requeue so a retry cannot reopen a later dead letter.
         tx.execute(
             "INSERT INTO dead_letter_redrives(topic,name,offset,generation) VALUES(?,?,?,?)",

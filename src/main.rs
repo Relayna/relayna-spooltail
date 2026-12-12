@@ -434,6 +434,7 @@ struct Settlement {
     action: String,
     #[serde(default)]
     delay_ms: i64,
+    reason: Option<String>,
 }
 #[derive(Deserialize)]
 struct Completion {
@@ -484,17 +485,8 @@ async fn settle(
     Path((topic, group)): Parts,
     Json(q): Json<Settlement>,
 ) -> Reply {
-    b.run(move |s| {
-        s.settle(
-            &topic,
-            &group,
-            q.offset,
-            q.generation,
-            &q.action,
-            q.delay_ms,
-        )
-    })
-    .await?;
+    b.run(move |s| s.apply_settlement(&topic, &group, &q))
+        .await?;
     Ok(Json(json!({"ok":true})))
 }
 

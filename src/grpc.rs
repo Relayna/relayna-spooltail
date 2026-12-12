@@ -368,13 +368,16 @@ impl Spooltail for Api {
         };
         self.0
             .run(move |s| {
-                s.settle(
+                s.apply_settlement(
                     &q.topic,
                     &q.group,
-                    q.offset,
-                    q.generation,
-                    action,
-                    q.delay_ms,
+                    &crate::Settlement {
+                        offset: q.offset,
+                        generation: q.generation,
+                        action: action.into(),
+                        delay_ms: q.delay_ms,
+                        reason: q.reason,
+                    },
                 )
             })
             .await
@@ -407,6 +410,7 @@ impl Spooltail for Api {
                 event_id: entry.event_id,
                 generation: entry.generation,
                 partition: entry.partition,
+                reason: entry.reason,
             })
             .collect();
         Ok(Response::new(wire::DeadLetterPage { entries }))
@@ -426,6 +430,7 @@ impl Spooltail for Api {
             record: Some(encode(entry.record).map_err(status)?),
             generation: entry.generation,
             partition: entry.partition,
+            reason: entry.reason,
         }))
     }
 

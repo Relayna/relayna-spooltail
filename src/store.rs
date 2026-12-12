@@ -279,6 +279,10 @@ CREATE TABLE IF NOT EXISTS work_service_turns (
     topic TEXT NOT NULL, name TEXT NOT NULL, scope INTEGER NOT NULL, service TEXT NOT NULL,
     served INTEGER NOT NULL, PRIMARY KEY(topic,name,scope,service)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS dead_letter_reasons (
+    offset INTEGER NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY(offset,name)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dead_letter_redrives (
     topic TEXT NOT NULL, name TEXT NOT NULL, offset INTEGER NOT NULL, generation INTEGER NOT NULL,
     PRIMARY KEY(topic,name,offset,generation)

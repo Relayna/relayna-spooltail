@@ -739,13 +739,14 @@ async def dead_letter_operations(directory):
             0, offset, 1, False
         )
         assert await client.get_dead_letter(topic, group, offset) is None
-        await client.settle(lease, SettlementAction.DEAD_LETTER)
+        reason = "Missing target language"
+        await client.settle(lease, SettlementAction.DEAD_LETTER, reason=reason)
         assert await client.list_dead_letters(topic, group, limit=1) == [
-            DeadLetterSummary(offset, "quarantined", "enqueued", lease.generation)
+            DeadLetterSummary(offset, "quarantined", "enqueued", lease.generation, reason=reason)
         ]
         assert await client.list_dead_letters(topic, group, after=offset) == []
         assert await client.get_dead_letter(topic, group, offset) == DeadLetter(
-            Record(offset, event), lease.generation
+            Record(offset, event), lease.generation, reason=reason
         )
         await expect_error(
             ConflictError,
