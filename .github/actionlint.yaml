@@ -1,0 +1,6 @@
+paths:
+  .github/workflows/broker-build.yml:
+    # Keep pending GHCR publishes queued. Remove this exception when actionlint
+    # supports concurrency.queue (https://github.com/rhysd/actionlint/issues/657).
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
