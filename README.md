@@ -14,7 +14,7 @@ The single-node prototype runs one broker process with one persistent directory.
 - **Atomic task completion.** A worker can acknowledge its claim and publish a terminal status in one request. After a crash, retrying the same completion returns the original status offset.
 - **Service and browser listeners.** A broker can serve gRPC over TLS and HTTP/SSE at the same time, using the same journal, leases, cursors, and live notifications.
 
-The [native Python client](#python-client) is distributed through GitHub Releases. Replication, failover, general work-topic payload reclamation and an adapter for the existing Relayna SDK remain open. [Audit-only topics](#retire-expired-audit-only-payloads) support payload retirement. The [local RabbitMQ and Redis benchmark](benchmarks/README.md) compares status recovery and task completion with the Relayna SDK. A [random-read benchmark](benchmarks/random-reads.md) measures latest status and recent history by task ID. AKS measurements remain open. See the [acceptance cases and benchmark plan](docs/expectations.md).
+The [native Python client](#python-client) is distributed through GitHub Releases. Multi-broker replication, automatic broker failover, general work-topic payload reclamation and an adapter for the existing Relayna SDK remain open. The optional [AKS profile](docs/aks-recovery.md) replicates the disk across zones and still runs a single writer. [Audit-only topics](#retire-expired-audit-only-payloads) support payload retirement. The [local RabbitMQ and Redis benchmark](benchmarks/README.md) compares status recovery and task completion with the Relayna SDK. A [random-read benchmark](benchmarks/random-reads.md) measures latest status and recent history by task ID. AKS measurements remain open. See the [acceptance cases and benchmark plan](docs/expectations.md).
 
 ## Run the prototype
 
@@ -49,6 +49,13 @@ python3 examples/worker.py
 
 Each run publishes a task to an isolated demo topic, waits up to five seconds for a claim, publishes a running status and atomically completes the lease with the result. The example reconnects over SSE with the last seen event ID, `started`. Expect the claim and completion offsets followed by `event: ready` and one `event: status` with `id: done`. For an async gRPC worker, see the [Python SDK example](python/README.md#use-the-client).
 
+With the dashboard enabled, replace the value of `task` with the ID printed by the example. The [read-only inspector](docs/dashboard.md#inspect-from-a-terminal) prints the same task’s queue health, event IDs and lease history.
+
+```sh
+task=YOUR_PRINTED_TASK_ID
+python3 tools/inspect_task.py "$task" --work-topic "demo.tasks.$task" --group workers --status-topic demo.status
+```
+
 ### Try replay with curl or WebSocket
 
 Publish two records and resume after the first. The terminal status closes this subscription.
@@ -68,6 +75,8 @@ For the same replay over WebSocket, connect to `ws://127.0.0.1:7474/ws` and send
 ```
 
 Both transports send `ready` and then the original `E42` payload. A WebSocket wraps it as `{"type":"status","topic":"status","task_id":"T7","data":{...}}`. A terminal event ends that task’s subscription. Other subscriptions on the socket continue. Resuming from the latest retained event written by atomic task completion returns `ready` and ends the subscription without repeating the result. Clients can read latest status to recover the terminal result. A browser SSE client should close its EventSource after a terminal event or an explicit gap. If a saved cursor may already point to the terminal event, read `/latest` before reopening the stream. After a gap, fetch `/history` without a cursor to include the earliest retained event. Resume from the last event you processed.
+
+The [browser example](examples/watch-task.md) runs this replay with EventSource and handles disconnects, terminal cursors and gaps.
 
 ### Send feedback to a running task
 
@@ -99,18 +108,18 @@ For browser writes, the WebSocket upgrade's `Origin` authority must match its `H
 
 ### Run the broker in Docker
 
-Pull the Linux amd64 broker image from GitHub Container Registry and use a named volume for its journal and SQLite index.
+After the 0.0.9 image is published, pull the Linux amd64 broker from GitHub Container Registry and use a named volume for its journal and SQLite index. For an unreleased checkout, build locally with `docker build -t spooltail:local .` and use that image in the run command.
 
 ```sh
-docker pull ghcr.io/relayna/relayna-spooltail:0.0.8
+docker pull ghcr.io/relayna/relayna-spooltail:0.0.9
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  ghcr.io/relayna/relayna-spooltail:0.0.8
+  ghcr.io/relayna/relayna-spooltail:0.0.9
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm ghcr.io/relayna/relayna-spooltail:0.0.8 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm ghcr.io/relayna/relayna-spooltail:0.0.9 --version` to check the broker version. See the [changelog](CHANGELOG.md) for the matching release notes.
 
 The [Helm chart](deploy/helm/spooltail) uses one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC by default. Set `persistence.keep=true` to retain it, or use `persistence.existingClaim` for an exclusive existing claim. See the [AKS recovery guide](docs/aks-recovery.md) for optional zone-redundant storage, safe upgrades, backup and failover drills.
 
@@ -121,7 +130,7 @@ helm upgrade --install spooltail deploy/helm/spooltail \
 
 The [broker build workflow](.github/workflows/broker-build.yml) publishes the tested image to GHCR on `broker-v<version>` tag pushes. It publishes the full version, updates the major.minor tag for the newest patch in that series, and updates `latest` for the newest broker version. To publish an existing tag, run the workflow from the default branch with the `broker_tag` input. After the first push, set the package visibility to Public for anonymous pulls. Python SDK releases use separate `v<version>` tags.
 
-The workflow also uploads the image archive and Helm chart as Actions artifacts. For offline use, load the archive with `docker load -i spooltail-broker-0.0.8-linux-amd64.tar.gz` and use the local image tag `relayna-spooltail:0.0.8`. Run the workflow without a tag input to package the selected ref.
+The workflow also uploads the image archive and Helm chart as Actions artifacts. For offline use, load the archive with `docker load -i spooltail-broker-0.0.9-linux-amd64.tar.gz` and use the local image tag `relayna-spooltail:0.0.9`. Run the workflow without a tag input to package the selected ref.
 
 ### Enable gRPC
 
@@ -186,7 +195,7 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 | `POST /topics/{topic}/streams/{group}/members` | Join a managed stream group with `member_id` and `lease_ms`. Returns the member epoch, deadline, and assigned partitions. |
 | `POST /topics/{topic}/streams/{group}/members/{member_epoch}/heartbeat` | Renew membership and return the current partition assignments. |
 | `DELETE /topics/{topic}/streams/{group}/members/{member_epoch}` | Leave the group and redistribute the member's partitions. |
-| `POST /topics/{topic}/work/{group}/settle` | Send the claimed `offset`, `generation`, and an `action` of `ack`, `renew`, `retry`, or `dead-letter`. Set `delay_ms` for renewal or delayed retry. Stale settlements return HTTP 409. |
+| `POST /topics/{topic}/work/{group}/settle` | Send the claimed `offset`, `generation`, and an `action` of `ack`, `renew`, `retry`, or `dead-letter`. Set `delay_ms` for renewal or delayed retry. Only `dead-letter` accepts an optional nonblank `reason` of up to 1,024 UTF-8 bytes. Stale settlements return HTTP 409. |
 | `GET /topics/{topic}/work/{group}/dead-letters` | List summaries for the group's dead-lettered work. Use optional `after` and `limit` query parameters. |
 | `GET /topics/{topic}/work/{group}/dead-letters/{offset}` | Read the original record and dead-letter generation. Returns HTTP 404 if the entry is absent. |
 | `POST /topics/{topic}/work/{group}/dead-letters/{offset}/redrive` | Send `{"generation":3}` for the dead-letter generation to requeue. Returns `{"ok":true}` after durable acceptance. |
@@ -200,6 +209,8 @@ lease or retry becomes eligible, or the wait expires. Timeouts return the
 normal empty claim. Partition selection, quotas, and generation fencing apply
 on every acquisition. Omitting the wait keeps one-shot HTTP and gRPC claims
 immediate.
+
+The lease starts after selection and payload retrieval. If it expires during the database commit, the broker reports `stale_lease` and the work is eligible for a new claim. Allow for commit, network, processing and settlement time. A short wait bounds parking time and cannot cap total request latency. See [claim measurements and first-use costs](benchmarks/README.md#claims-after-a-long-work-history).
 
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. For the offline retention experiment, stop the broker and run `SPOOLTAIL_DATA=./data ./target/release/spooltail expire-before status 42`. This sets a logical floor for readers. Lease state and physical bytes are retained.
 
@@ -400,7 +411,7 @@ Cancellation is cooperative. A worker checks the cancellation topic before start
 
 ### Inspect and redrive dead letters
 
-After a worker settles a lease as `dead-letter`, operators can use `ListDeadLetters`, `GetDeadLetter`, and `RedriveDeadLetter` over gRPC or the equivalent HTTP routes. The list returns `offset`, `task_id`, `event_id`, `generation`, and the task's current work partition. It reads index metadata and returns up to 32 entries by default, with a limit of 1 to 64. Pass the last offset as `after` to continue in ascending order. Each page reflects the group's current state. Restart the scan to find work dead-lettered at an earlier offset while paging.
+After a worker settles a lease as `dead-letter`, operators can use `ListDeadLetters`, `GetDeadLetter`, and `RedriveDeadLetter` over gRPC or the equivalent HTTP routes. The list returns `offset`, `task_id`, `event_id`, `generation`, the task's current work partition and the optional failure `reason` for that generation. It reads index metadata and returns up to 32 entries by default, with a limit of 1 to 64. Pass the last offset as `after` to continue in ascending order. Each page reflects the group's current state. Restart the scan to find work dead-lettered at an earlier offset while paging.
 
 Use the detail route to inspect the original payload. Redrive puts the original record back in the same group's ready queue at its original offset, using the task's current partition. The next claim gets a new lease generation. Existing status history, stream offsets, and other work groups keep their own state.
 
@@ -419,7 +430,13 @@ uv run --project python --locked python python/generate_wire.py
 git status --short --untracked-files=all -- python/src/relayna_spooltail/_wire
 uv build --project python
 uv run --python 3.11 --script tests/acceptance.py --events 800000
+SPOOLTAIL_INDEX_MODE=partitioned uv run --python 3.11 --script tests/acceptance.py --events 1000
 uv run --python 3.13 --script tests/grpc_acceptance.py
+node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs
+python3 -m unittest discover -s tests -p 'test_inspect_task.py'
+python3 tests/operator_acceptance.py
+uv run --python 3.11 --script tests/helm_deployment.py
+uv run --project python --locked --no-editable python tests/replay_sdk_acceptance.py
 uv run --project python --locked --no-editable python tests/python_sdk_acceptance.py
 ```
 

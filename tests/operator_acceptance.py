@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -81,6 +82,13 @@ def check(mode):
             api(WORK + "settle", {**body, "reason": "No matching customer"})
             item, = api(API + "dead-letters")["items"]
             assert item["reason"] == "No matching customer" and item["task_id"] == task
+            inspect = [sys.executable, "tools/inspect_task.py", task, "--broker", url,
+                       "--work-topic", "jobs", "--group", "operators"]
+            report = subprocess.check_output(inspect, text=True)
+            assert "dead letters 1" in report and "reason hidden" in report
+            assert item["reason"] not in report
+            assert item["reason"] in subprocess.check_output([*inspect, "--show-reasons"], text=True)
+            assert api(API + "dead-letters")["items"] == [item]
             with ThreadPoolExecutor(max_workers=1) as pool:
                 claim = pool.submit(api, WORK + "claim", {"lease_ms": 30000, "wait_ms": 3000})
                 deadline = monotonic() + 2

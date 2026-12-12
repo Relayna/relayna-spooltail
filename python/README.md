@@ -4,10 +4,10 @@ This async gRPC client supports Python 3.11 and later.
 
 ## Install from GitHub Releases
 
-Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below use the version that adds blocking claims.
+Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below target the 0.0.9 release. Until the release is available, install from the checkout as described below.
 
 ```sh
-sdk_version=0.0.8
+sdk_version=0.0.9
 sdk_wheel="relayna_spooltail-${sdk_version}-py3-none-any.whl"
 gh release download "v${sdk_version}" --repo Relayna/relayna-spooltail \
   --pattern "$sdk_wheel"
@@ -53,7 +53,7 @@ asyncio.run(main())
 A browser that already received `T7-running` can resume the same task over SSE with `Last-Event-ID: T7-running`, including after restarting the broker with the same data directory.
 
 - `publish` and `complete` return an offset. Unary calls default to a five-second timeout. Retries are caller-controlled. On an ambiguous result, retry with the same event ID and payload, and for completion reuse the same lease.
-- `claim` returns a lease or `None`. Pass the lease to `complete` or to `settle` with a `SettlementAction`. An inactive lease raises `StaleLeaseError`. Stop processing that attempt. The client reads the broker’s `spooltail-conflict: stale-lease` metadata and recognizes older brokers’ lease messages when this metadata is absent. Other state conflicts raise `ConflictError`. Transport errors retain their gRPC status.
+- `claim` returns a lease or `None`. Pass the lease to `complete` or to `settle` with a `SettlementAction`. An inactive lease raises `StaleLeaseError`. A claim that expires during its commit also raises this error. Retry that claim with enough time for the commit, network, processing and settlement. Stop processing that attempt. The client reads the broker’s `spooltail-conflict: stale-lease` metadata and recognizes older brokers’ lease messages when this metadata is absent. Other state conflicts raise `ConflictError`. Transport errors retain their gRPC status.
 - `await client.request_cancellation("work", "T7", status_topic="status", cancel_topic="control")` returns the durable intent offset. Configure the worker to watch the same control topic. Read the status topic for the worker's terminal result. A first request for an already-terminal task raises `ConflictError`.
 - `history` returns one page. Use the last record's `event["event_id"]` as the next page's `after` cursor. `subscribe` yields `ready` and `status` deliveries. Use `contextlib.aclosing` if leaving a subscription early. Both methods raise `CursorGapError` for an unavailable cursor and expose `earliest_event_id`, which can be `None`.
 - `next` and `commit` let an independent consumer read and checkpoint status records in order.
@@ -75,6 +75,22 @@ Pass an assignment to `next_batch(topic, group, assignment=assignment)`. `commit
 ## Redrive dead-lettered work
 
 List one page with `await client.list_dead_letters("work", "workers", limit=32)`. Inspect an entry's payload with `await client.get_dead_letter("work", "workers", entry.offset)`. To return the original work to the group, call `await client.redrive_dead_letter("work", "workers", entry.offset, entry.generation)`. Retry with the same generation if the response is lost. Use the last entry's offset as `after` for the next page.
+
+### Explain a dead letter
+
+With broker and client 0.0.9 or newer, supply an optional reason when moving
+a failed delivery out of the ready queue.
+
+```python
+from relayna_spooltail import SettlementAction
+
+await client.settle(lease, SettlementAction.DEAD_LETTER, reason="Missing target language")
+```
+
+The reason must contain nonblank text and fit in 1,024 UTF-8 bytes.
+`list_dead_letters` and `get_dead_letter` expose it as `reason`. It defaults to
+`None` for older records. Redriving clears the reason for that generation.
+Choose text suitable for operators and omit credentials or private payloads.
 
 ## Seal feedback before publishing a result
 
@@ -207,23 +223,9 @@ The generator reads the broker's Protobuf schema. The build writes the source di
 Set `project.version` in `python/pyproject.toml` and the repository root `pyproject.toml` to the matching [semantic version](https://semver.org/). Update `Cargo.toml` and the Helm chart's `appVersion` for the broker, regenerate `python/uv.lock` and `Cargo.lock`, and add release notes to the [changelog](../CHANGELOG.md). After the version change is on `main`, tag the verified revision.
 
 ```sh
-sdk_version=0.0.8
+sdk_version=0.0.9
 git tag -a "v${sdk_version}" -m "Spooltail v${sdk_version}"
 git push origin "refs/tags/v${sdk_version}"
 ```
 
 GitHub Actions builds the source distribution and wheel, tests the installed wheel against a broker built from the tagged revision, and attaches both distributions to a versioned GitHub Release.
-
-### Explain a dead letter
-
-With broker and client 0.0.9 or newer, supply an optional reason when moving
-a failed delivery out of the ready queue.
-
-```python
-await client.settle(lease, SettlementAction.DEAD_LETTER, reason="Missing target language")
-```
-
-The reason must contain nonblank text and fit in 1,024 UTF-8 bytes.
-`list_dead_letters` and `get_dead_letter` expose it as `reason`. It defaults to
-`None` for older records. Redriving clears the reason for that generation.
-Choose text suitable for operators and omit credentials or private payloads.

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.0.9 - 2026-12-12
+
+### Performance and correctness
+
+- Start leases after selecting and reading the record. An attempt that expires during commit returns a stale lease error and can be reclaimed.
+- Skip previously leased prefixes in worker claims and queue statistics. Consider expired leases and due retries in offset order. The first lookup after restart can still scan acknowledged history.
+- Wake waiting workers by group and partition. Handle competing workers, cancellations, quota release, lease deadlines and atomic completion across groups. Add a [work history benchmark](benchmarks/README.md#claims-after-a-long-work-history).
+
+### Operator tools and usability
+
+- Enable the embedded [operator dashboard](docs/dashboard.md) with `SPOOLTAIL_DASHBOARD=1`. Inspect traffic, disk, queues, task timelines, dead letters and consumer lag. Confirm a generation before requeuing dead letters. The [terminal inspector](tools/inspect_task.py) is read-only.
+- Preserve an optional dead-letter reason across restarts for the current generation. HTTP, gRPC and the Python SDK support it.
+- Display CLI help and validate arguments before creating storage. Update the architecture guide, [worker quickstart](examples/worker.py) and [browser reconnect example](examples/watch-task.md).
+- Add Helm retention and existing-claim options, startup and readiness checks, and an optional [AKS recovery profile](docs/aks-recovery.md) using zone-redundant disk storage. Chart 0.1.3 still runs a single broker.
+
+### Compatibility and upgrade
+
+- Back up the entire offline volume before updating. The dashboard is disabled by default. Enabling it creates additional indexes and records up to 32 recent lease transitions per work offset. Protect the listener and API because the broker has no built-in authentication.
+- Invalid JSON field types now return HTTP 400 instead of 422. HTTP errors include a stable `code`. gRPC reports stale leases in trailing metadata, and the updated Python client also recognizes older brokers' lease errors.
+- Upgrade the broker and client together to use failure reasons. Older entries can lack reasons and earlier lease transitions. Existing blocking claims and generation checks remain supported.
+- Preserve your existing PVC on upgrade. The AKS profile is for new volumes. Reattaching a replicated disk can cause downtime.
+
 ## 0.0.8 - 2026-12-04
 
 ### Added
