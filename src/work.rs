@@ -112,6 +112,82 @@ pub(crate) struct ClaimChoice {
     service: String,
 }
 
+// A lease row is never removed. Skip only the contiguous prefix of topic
+// records that already have one, regardless of its state. The remaining
+// deliveries come from the deadline index, including later redrives. This
+// disposable cursor is reconstructed lazily after a restart or task move.
+pub(crate) fn leased_prefix(
+    db: &Connection,
+    topic: &str,
+    group: &str,
+    partition: Option<u32>,
+) -> Result<i64> {
+    let scope = partition.map_or(-1, i64::from);
+    let (previous, last): (i64, i64) = db
+        .prepare_cached(
+            "SELECT COALESCE((SELECT through_offset FROM work_prefix
+                 WHERE topic=?1 AND name=?2 AND scope=?3),0),
+                    COALESCE((SELECT MAX(offset) FROM leases WHERE topic=?1 AND name=?2),0)",
+        )?
+        .query_row(params![topic, group, scope], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if last <= previous {
+        return Ok(previous);
+    }
+    // Never skip a hole left by a quota, fairness or a different partition.
+    let query = format!(
+        "SELECT r.offset FROM records r
+         WHERE r.topic=?1 AND r.offset>?3 AND r.offset<=?4 AND {}
+             AND NOT EXISTS (SELECT 1 FROM leases l
+               WHERE l.topic=?1 AND l.name=?2 AND l.offset=r.offset)
+         ORDER BY r.offset LIMIT 1",
+        partition_filter(partition),
+    );
+    let gap: Option<i64> = db
+        .prepare_cached(&query)?
+        .query_row(params![topic, group, previous, last, partition], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let through = gap.map_or(last, |offset| offset - 1);
+    if through > previous {
+        db.prepare_cached(
+            "INSERT INTO work_prefix VALUES(?,?,?,?) ON CONFLICT(topic,name,scope)
+             DO UPDATE SET through_offset=excluded.through_offset",
+        )?
+        .execute(params![topic, group, scope, through])?;
+    }
+    Ok(through)
+}
+
+fn partition_filter(partition: Option<u32>) -> &'static str {
+    if partition.is_some() {
+        "r.work_partition=?5"
+    } else {
+        "?5 IS NULL"
+    }
+}
+
+// The unleased suffix and the partial indexes on leases are disjoint.
+// Start each lease lookup on its partial index even when the topic has
+// millions of completed records. A partition move changes the record's
+// current work_partition, never its lease identity.
+fn work_rows(partition: Option<u32>, stats: bool) -> String {
+    let filter = partition_filter(partition);
+    let deadline = if stats { "" } else { "AND l.visible_at<=?3" };
+    format!(
+        "fresh AS (
+             SELECT r.offset,r.task,r.work_partition,0 AS generation,NULL AS state,NULL AS visible_at
+             FROM records r WHERE r.topic=?1 AND r.offset>?4 AND {filter}
+             AND NOT EXISTS(SELECT 1 FROM leases l WHERE l.topic=?1 AND l.name=?2 AND l.offset=r.offset)
+         ), timed AS (
+             SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at
+             FROM leases l INDEXED BY claim_lease_deadlines CROSS JOIN records r ON r.offset=l.offset
+             WHERE l.topic=?1 AND l.name=?2 AND r.topic=?1 AND {filter}
+               AND l.state IN ('retry','pending') {deadline}
+         )"
+    )
+}
+
 impl WorkPolicy {
     pub fn choose(
         &self,
@@ -120,14 +196,10 @@ impl WorkPolicy {
         group: &str,
         timestamp: i64,
         partition: Option<u32>,
+        through: i64,
     ) -> Result<Option<ClaimChoice>> {
-        let filter = if partition.is_some() {
-            "r.work_partition=?4"
-        } else {
-            "?4 IS NULL"
-        };
-        let ready = "(l.offset IS NULL OR (l.state IN ('pending','retry') AND l.visible_at<=?3))
-                     AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=r.offset)";
+        let rows = work_rows(partition, false);
+        let ready = "NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=r.offset)";
         let scope = partition.map_or(-1, i64::from);
         let choice = if self.fair {
             let active = if self.lease_limits {
@@ -136,33 +208,33 @@ impl WorkPolicy {
                 "active(service,count) AS (SELECT NULL,0 WHERE 0)"
             };
             let query = format!(
-                "WITH {active}, heads AS (
+                "WITH {active}, {rows},
+                 candidates AS (SELECT * FROM fresh UNION ALL SELECT * FROM timed), heads AS (
                      SELECT COALESCE(route.owner_service,'') AS service, MIN(r.offset) AS offset
-                     FROM records r LEFT JOIN task_routes route ON route.task=r.task
-                     LEFT JOIN leases l ON l.topic=r.topic AND l.name=?1 AND l.offset=r.offset
-                     WHERE r.topic=?2 AND {filter} AND {ready} GROUP BY COALESCE(route.owner_service,'')
+                     FROM candidates r LEFT JOIN task_routes route ON route.task=r.task
+                     WHERE {ready} GROUP BY COALESCE(route.owner_service,'')
                  )
                  SELECT h.offset,COALESCE(l.generation,0)+1,r.work_partition,
                         COALESCE(l.state='pending',0),h.service
                  FROM heads h JOIN records r ON r.offset=h.offset
-                 LEFT JOIN leases l ON l.topic=?2 AND l.name=?1 AND l.offset=h.offset
+                 LEFT JOIN leases l ON l.topic=?1 AND l.name=?2 AND l.offset=h.offset
                  LEFT JOIN service_lease_limits quota ON quota.service=h.service
                  LEFT JOIN active a ON a.service=h.service
                  LEFT JOIN work_service_turns turn
-                   ON turn.topic=?2 AND turn.name=?1 AND turn.scope=?5 AND turn.service=h.service
+                   ON turn.topic=?1 AND turn.name=?2 AND turn.scope=?6 AND turn.service=h.service
                  WHERE quota.service IS NULL OR COALESCE(a.count,0)<quota.max_in_flight
                  ORDER BY COALESCE(turn.served,0),h.offset LIMIT 1"
             );
             tx.prepare_cached(&query)?
                 .query_row(
-                    params![group, topic, timestamp, partition, scope],
+                    params![topic, group, timestamp, through, partition, scope],
                     read_choice,
                 )
                 .optional()?
         } else {
             let (active, limits, eligible) = if self.lease_limits {
                 (
-                    format!("WITH {ACTIVE_LEASES}"),
+                    format!("{ACTIVE_LEASES},"),
                     "LEFT JOIN task_routes route ON route.task=r.task
                      LEFT JOIN service_lease_limits quota ON quota.service=route.owner_service
                      LEFT JOIN active a ON a.service=route.owner_service",
@@ -171,14 +243,22 @@ impl WorkPolicy {
             } else {
                 (String::new(), "", "")
             };
+            // Merge in offset order so SQLite can stop after the first
+            // eligible fresh record even when a new group has a large backlog.
             let query = format!(
-                "{active} SELECT r.offset,COALESCE(l.generation,0)+1,r.work_partition,
-                        COALESCE(l.state='pending',0),''
-                 FROM records r LEFT JOIN leases l ON l.topic=r.topic AND l.name=?1 AND l.offset=r.offset
-                 {limits} WHERE r.topic=?2 AND {filter} AND {ready} {eligible} ORDER BY r.offset LIMIT 1"
+                "WITH {active} {rows}
+                 SELECT r.offset,1,r.work_partition,0,''
+                 FROM fresh r {limits} WHERE {ready} {eligible}
+                 UNION ALL
+                 SELECT r.offset,r.generation+1,r.work_partition,r.state='pending',''
+                 FROM timed r {limits} WHERE {ready} {eligible}
+                 ORDER BY 1 LIMIT 1"
             );
             tx.prepare_cached(&query)?
-                .query_row(params![group, topic, timestamp, partition], read_choice)
+                .query_row(
+                    params![topic, group, timestamp, through, partition],
+                    read_choice,
+                )
                 .optional()?
         };
         if self.fair
@@ -316,22 +396,26 @@ impl Store {
         if self.audit_only.contains(topic) {
             return Err(Problem::Invalid("audit-only topics have no work queues".into()).into());
         }
+        let through = leased_prefix(&self.db, topic, group, partition)?;
         let timestamp = now()?;
-        let partition_filter = if partition.is_some() {
-            "r.work_partition=?4"
-        } else {
-            "?4 IS NULL"
-        };
+        let rows = work_rows(partition, true);
+        let filter = partition_filter(partition);
         let query = format!(
-            "SELECT COUNT(*) FILTER (WHERE l.state IS NULL OR (l.state IN ('pending','retry') AND l.visible_at<=?3)),
-                    COUNT(*) FILTER (WHERE l.state='pending' AND l.visible_at>?3),
-                    COUNT(*) FILTER (WHERE l.state='retry' AND l.visible_at>?3),
-                    COUNT(*) FILTER (WHERE l.state='dead'),
-                    COUNT(*) FILTER (WHERE l.state='pending' AND l.visible_at<=?3),
-                    MIN(r.offset) FILTER (WHERE l.state IS NULL OR (l.state IN ('pending','retry') AND l.visible_at<=?3))
-             FROM records r LEFT JOIN leases l ON l.topic=r.topic AND l.name=?2 AND l.offset=r.offset
-             LEFT JOIN task_routes route ON route.task=r.task
-             WHERE r.topic=?1 AND {partition_filter} AND (?5 IS NULL OR route.owner_service=?5)"
+            "WITH {rows}, remaining AS (
+                 SELECT * FROM fresh
+                 UNION ALL SELECT * FROM timed
+                 UNION ALL SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at
+                 FROM leases l INDEXED BY dead_leases CROSS JOIN records r ON r.offset=l.offset
+                 WHERE l.topic=?1 AND l.name=?2 AND r.topic=?1 AND {filter} AND l.state='dead'
+             )
+             SELECT COUNT(*) FILTER (WHERE r.state IS NULL OR (r.state<>'dead' AND r.visible_at<=?3)),
+                    COUNT(*) FILTER (WHERE r.state='pending' AND r.visible_at>?3),
+                    COUNT(*) FILTER (WHERE r.state='retry' AND r.visible_at>?3),
+                    COUNT(*) FILTER (WHERE r.state='dead'),
+                    COUNT(*) FILTER (WHERE r.state='pending' AND r.visible_at<=?3),
+                    MIN(r.offset) FILTER (WHERE r.state IS NULL OR (r.state<>'dead' AND r.visible_at<=?3))
+             FROM remaining r LEFT JOIN task_routes route ON route.task=r.task
+             WHERE (?6 IS NULL OR route.owner_service=?6)"
         );
         let (ready, leased, delayed, dead_lettered, expired_leases, oldest): (
             _,
@@ -341,7 +425,7 @@ impl Store {
             _,
             Option<i64>,
         ) = self.db.prepare_cached(&query)?.query_row(
-            params![topic, group, timestamp, partition, owner],
+            params![topic, group, timestamp, through, partition, owner],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
@@ -397,6 +481,134 @@ mod tests {
     use crate::{Broker, publish};
     use serde_json::json;
     use std::time::Duration;
+
+    fn work_fixture(path: &std::path::Path) -> Result<()> {
+        use std::io::Write;
+        let mut journal = std::io::BufWriter::new(std::fs::File::create(
+            crate::journal::segment_path(path, 0),
+        )?);
+        for i in 1..=2048 {
+            let body = serde_json::to_vec(&json!({
+                "topic":"jobs","event":{"task_id":format!("T{i}"),"event_id":"queued"}
+            }))?;
+            journal.write_all(&u32::try_from(body.len())?.to_le_bytes())?;
+            journal.write_all(&crc32fast::hash(&body).to_le_bytes())?;
+            journal.write_all(&body)?;
+        }
+        journal.flush()?;
+        Ok(())
+    }
+
+    #[test]
+    fn claims_and_stats_skip_leased_prefix_without_losing_older_deliveries() -> Result<()> {
+        for mode in ["shared", "partitioned"] {
+            let dir = tempfile::tempdir()?;
+            work_fixture(dir.path())?;
+            let mut store = Store::open_mode(dir.path(), Some(mode))?;
+            store.db.execute_batch(
+                "INSERT INTO leases
+                 SELECT topic,'workers',offset,1,0,'done' FROM records;
+                 UPDATE leases SET state='pending' WHERE offset=1;
+                 UPDATE leases SET state='retry',visible_at=9223372036854775807 WHERE offset=2;
+                 UPDATE leases SET state='dead' WHERE offset=3;",
+            )?;
+            // First use discovers which prefix this older volume has already delivered.
+            assert_eq!(leased_prefix(&store.db, "jobs", "workers", None)?, 2048);
+            // Abort any statement that walks all 2,048 historical records. This
+            // measures SQLite work directly, independent of host speed and fsync.
+            store.db.progress_handler(10_000, Some(|| true))?;
+            let stats = store.work_stats("jobs", "workers", None, None)?;
+            assert_eq!(
+                (
+                    stats.ready,
+                    stats.expired_leases,
+                    stats.delayed,
+                    stats.dead_lettered
+                ),
+                (1, 1, 1, 1)
+            );
+            let expired = store.claim("jobs", "workers", 60_000, None)?.unwrap();
+            assert_eq!((expired.record.offset, expired.generation), (1, 2));
+            assert!(store.claim("jobs", "workers", 60_000, None)?.is_none());
+            store.redrive_dead_letter("jobs", "workers", 3, 1)?;
+            let redriven = store.claim("jobs", "workers", 60_000, None)?.unwrap();
+            assert_eq!((redriven.record.offset, redriven.generation), (3, 2));
+            let next = store.append("jobs", json!({"task_id":"more","event_id":"added"}))?;
+            let claimed = store.claim("jobs", "workers", 60_000, None)?.unwrap();
+            assert_eq!(claimed.record.offset, next);
+            // A new group should stop at the first record, even with a deep fresh queue.
+            let other = store.claim("jobs", "other", 60_000, None)?.unwrap();
+            assert_eq!(other.record.offset, 1);
+            let stats = store.work_stats("jobs", "workers", None, None)?;
+            assert_eq!(
+                (
+                    stats.ready,
+                    stats.leased,
+                    stats.delayed,
+                    stats.dead_lettered
+                ),
+                (0, 3, 1, 0)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lease_clock_starts_after_slow_selection() -> Result<()> {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let dir = tempfile::tempdir()?;
+        work_fixture(dir.path())?;
+        let mut store = Store::open(dir.path())?;
+        // Fair selection enumerates the entire fresh backlog. Pause once
+        // inside that query, longer than the requested lease duration.
+        store.work.fair = true;
+        let resumed = Arc::new(AtomicI64::new(0));
+        let clock = resumed.clone();
+        store.db.progress_handler(
+            10_000,
+            Some(move || {
+                if clock.load(Ordering::Relaxed) == 0 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    clock.store(now().unwrap(), Ordering::Relaxed);
+                }
+                false
+            }),
+        )?;
+        let lease = store.claim("jobs", "workers", 10, None)?.unwrap();
+        let resumed = resumed.load(Ordering::Relaxed);
+        assert!(resumed > 0);
+        assert!(lease.lease_until_ms >= resumed + 10);
+        Ok(())
+    }
+
+    #[test]
+    fn moved_unclaimed_record_can_precede_destination_prefix() -> Result<()> {
+        for mode in ["shared", "partitioned"] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open_mode(dir.path(), Some(mode))?;
+            let first = store.append("work", json!({"task_id":"a","event_id":"a"}))?;
+            store.append("other", json!({"task_id":"a","event_id":"a"}))?;
+            let last = store.append("work", json!({"task_id":"b","event_id":"b"}))?;
+            store.ensure_partition(1)?;
+            store.move_task("b", 0, 1)?;
+            let lease = store.claim("work", "g", 60_000, Some(1))?.unwrap();
+            assert_eq!(lease.record.offset, last);
+            assert_eq!(leased_prefix(&store.db, "work", "g", Some(1))?, last);
+            assert_eq!(store.work_stats("work", "g", None, None)?.ready, 1);
+            store.move_task("a", 0, 1)?;
+            assert_eq!(store.work_stats("work", "g", Some(1), None)?.ready, 1);
+            assert!(store.claim("work", "g", 60_000, Some(0))?.is_none());
+            let moved = store.claim("work", "g", 60_000, Some(1))?.unwrap();
+            assert_eq!(moved.record.offset, first);
+            store.settle("work", "g", first, moved.generation, "retry", 0)?;
+            drop(store);
+            let mut store = Store::open(dir.path())?;
+            let retry = store.claim("work", "g", 60_000, None)?.unwrap();
+            assert_eq!(retry.record.offset, first);
+            assert!(retry.generation > moved.generation);
+        }
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn service_publish_quota_bounds_waiters_and_allows_committed_retries() -> Result<()> {
