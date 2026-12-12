@@ -282,7 +282,7 @@ async fn partition_can_write_ahead_of_global_visibility() -> Result<()> {
     // Release the earlier reservation even if staging timed out, so the
     // blocking publishers can finish and the test runtime can shut down.
     let write = slow_journal.lock().await.append(&earlier, 0, &body);
-    let earliest = finish_publish(&broker, &earlier, 0, write)?;
+    let earliest = finish_publish(&broker, &earlier, 0, write, std::time::Instant::now())?;
     let first = first.await??;
     let second = second.await??;
     let repeated = duplicate.await??;

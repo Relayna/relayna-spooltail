@@ -88,3 +88,33 @@ recheck the database. Changes that can affect several eligibility decisions,
 such as a task move, delayed retry or a shared quota release, still wake a
 broader set of waiters. A wait deadline limits parking time, and storage and
 scheduling latency can extend the total request duration.
+
+## Operator data
+
+The optional dashboard uses five read-only endpoints beneath
+`/dashboard/api/`. Enable them with `SPOOLTAIL_DASHBOARD=1` only on a trusted
+operator listener. The API can enumerate identifiers and read task payloads.
+Protect the entire broker at the gateway, including the existing redrive route.
+
+- `overview` returns process and storage statistics. Publish time includes work
+  from dispatch through durable commit. Only new records count. Claim time covers
+  successful selection and lease creation, excluding parking. Samples represent
+  completed one-second intervals over the last minute, with null latency for idle
+  intervals. Process counters reset on restart.
+- `queues` lists groups that have acquired a lease or have a parked worker.
+  `consumers` includes stream lag and partition ownership. Each group’s statistics
+  are read independently to allow worker traffic between reads.
+- `dead-letters` lists failures across work groups. Workers may send an optional
+  nonblank `reason` of up to 1,024 UTF-8 bytes with a dead-letter settlement over
+  HTTP or gRPC. Redrive clears the reason. These fields also work with the
+  dashboard disabled.
+- `tasks` reads retained events newest first, optionally filtered by exact
+  `task_id`. The API respects hot retention and caps the sum of journal frame
+  bodies per page at 2 MiB. Optional lease tracking uses coordinator-local
+  triggers to retain the last 32 observed transitions per work offset. When
+  tracking is off, no transitions are added. Current lease states without a
+  captured transition have no observation timestamp.
+
+Lists return up to 24 items. Pass the opaque `next` token as `after` to continue,
+or as `before` for tasks. A null token ends the listing. The page order is stable
+for a fixed data set. These are live views, not point-in-time snapshots.
