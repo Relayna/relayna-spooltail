@@ -982,9 +982,9 @@ impl Store {
             self.claim_waiters.appended(&frame.topic, partition);
             // An in-flight completion fences the work offset in every group.
             // A different group may have started waiting behind that fence.
-            if let Some(lease) = &frame.completion
-                && lease.topic != frame.topic
-            {
+            // If both topics match, two offsets just became eligible for
+            // that group. Grant a separate notification for each.
+            if let Some(lease) = &frame.completion {
                 self.claim_waiters.appended(&lease.topic, partition);
             }
         }

@@ -391,13 +391,14 @@ class SpooltailClient:
         request = wire.ClaimRequest(
             topic=topic, group=group, lease_ms=lease_ms, partition=partition
         )
-        if wait_ms:
-            response = await self._stub.WaitClaim(
-                wire.WaitClaimRequest(claim=request, wait_ms=wait_ms),
-                timeout=self._timeout + wait_ms / 1000,
-            )
-        else:
-            response = await self._stub.Claim(request, timeout=self._timeout)
+        with _translate_conflict():
+            if wait_ms:
+                response = await self._stub.WaitClaim(
+                    wire.WaitClaimRequest(claim=request, wait_ms=wait_ms),
+                    timeout=self._timeout + wait_ms / 1000,
+                )
+            else:
+                response = await self._stub.Claim(request, timeout=self._timeout)
         if not response.HasField("record"):
             return None
         return Lease(
