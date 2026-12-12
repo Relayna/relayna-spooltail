@@ -282,7 +282,7 @@ async fn partition_can_write_ahead_of_global_visibility() -> Result<()> {
     // Release the earlier reservation even if staging timed out, so the
     // blocking publishers can finish and the test runtime can shut down.
     let write = slow_journal.lock().await.append(&earlier, 0, &body);
-    let earliest = finish_publish(&broker, &earlier, 0, write)?;
+    let earliest = finish_publish(&broker, &earlier, 0, write, std::time::Instant::now())?;
     let first = first.await??;
     let second = second.await??;
     let repeated = duplicate.await??;
@@ -1192,5 +1192,45 @@ fn dynamic_moves_wait_for_task_writes_and_fence_old_tickets() -> Result<()> {
 
     let mut store = Store::open(dir.path())?;
     assert_eq!(store.route_for("T7", None)?, returned);
+    Ok(())
+}
+
+#[test]
+fn dead_letter_reasons_are_atomic_and_generation_scoped() -> Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let offset = store.append("work", record("queued"))?;
+    let claim = store.claim("work", "group", 30_000, None)?.unwrap();
+    let mut request = Settlement {
+        action: "ack".into(),
+        offset,
+        generation: claim.generation,
+        delay_ms: 0,
+        reason: Some("schema mismatch".into()),
+    };
+    assert!(store.apply_settlement("work", "group", &request).is_err());
+    request.action = "dead-letter".into();
+    for invalid in ["  ".to_owned(), "é".repeat(513)] {
+        request.reason = Some(invalid);
+        assert!(store.apply_settlement("work", "group", &request).is_err());
+    }
+    request.reason = Some("schema mismatch".into());
+    store.apply_settlement("work", "group", &request)?;
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    let entry = store.dead_letter("work", "group", offset)?;
+    assert_eq!(entry.reason.as_deref(), Some("schema mismatch"));
+    assert_eq!(
+        store.list_dead_letters("work", "group", 0, 10)?[0].reason,
+        entry.reason
+    );
+    store.redrive_dead_letter("work", "group", offset, entry.generation)?;
+    request.generation = store
+        .claim("work", "group", 30_000, None)?
+        .unwrap()
+        .generation;
+    request.reason = None;
+    store.apply_settlement("work", "group", &request)?;
+    assert!(store.dead_letter("work", "group", offset)?.reason.is_none());
     Ok(())
 }

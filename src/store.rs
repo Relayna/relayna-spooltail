@@ -217,6 +217,7 @@ impl Drop for WriteTicket {
 }
 
 pub struct Store {
+    pub(crate) activity: Option<crate::operations::Activity>,
     pub(crate) claim_waiters: crate::claim_wait::ClaimWaiters,
     pub(crate) db: Connection,
     pub(crate) live: crate::live::LiveTasks,
@@ -278,6 +279,10 @@ CREATE INDEX IF NOT EXISTS claim_lease_deadlines ON leases(topic,name,visible_at
 CREATE TABLE IF NOT EXISTS work_service_turns (
     topic TEXT NOT NULL, name TEXT NOT NULL, scope INTEGER NOT NULL, service TEXT NOT NULL,
     served INTEGER NOT NULL, PRIMARY KEY(topic,name,scope,service)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS dead_letter_reasons (
+    offset INTEGER NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY(offset,name)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dead_letter_redrives (
     topic TEXT NOT NULL, name TEXT NOT NULL, offset INTEGER NOT NULL, generation INTEGER NOT NULL,
@@ -473,6 +478,7 @@ impl Store {
             db,
             dir: dir.to_owned(),
             live: Default::default(),
+            activity: None,
             claim_waiters: Default::default(),
             single_journal_index,
             packed,
@@ -974,6 +980,13 @@ impl Store {
             self.claim_waiters.wake_all();
         } else {
             self.claim_waiters.appended(&frame.topic, partition);
+            // An in-flight completion fences the work offset in every group.
+            // A different group may have started waiting behind that fence.
+            if let Some(lease) = &frame.completion
+                && lease.topic != frame.topic
+            {
+                self.claim_waiters.appended(&lease.topic, partition);
+            }
         }
         self.live
             .publish(&frame.topic, task, position.offset, &frame.event);
@@ -1063,7 +1076,7 @@ impl Store {
         Ok(())
     }
 
-    fn read_frame(&self, offset: i64) -> Result<(u32, Frame)> {
+    pub(crate) fn read_frame(&self, offset: i64) -> Result<(u32, Frame)> {
         let (partition, segment, pos, len): (u32, i64, i64, i64) = self.db.query_row(
             "SELECT partition,segment,pos,len FROM records WHERE offset=?",
             [offset],

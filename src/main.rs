@@ -8,6 +8,7 @@ mod grpc;
 mod http_errors;
 mod journal;
 mod live;
+mod operations;
 mod packing;
 mod partition_index;
 mod retention;
@@ -201,6 +202,7 @@ async fn publish_frame(
     owner_service: Option<String>,
     intent: Option<TaskIntent>,
 ) -> Result<Position> {
+    let started = std::time::Instant::now();
     tokio::task::spawn_blocking(move || {
         let task = frame.key()?.0.to_owned();
         let cancellation = matches!(intent, Some(TaskIntent::Cancellation(_)));
@@ -270,11 +272,11 @@ async fn publish_frame(
                         }
                         staged.wait()
                     });
-                    break finish_publish(&b, &frame, partition, write)?;
+                    break finish_publish(&b, &frame, partition, write, started)?;
                 }
                 Some(Prepared::Write(body)) => {
                     let write = journal.append(&frame, partition, &body);
-                    break finish_publish(&b, &frame, partition, write)?;
+                    break finish_publish(&b, &frame, partition, write, started)?;
                 }
             }
         };
@@ -287,11 +289,17 @@ fn finish_publish(
     frame: &Frame,
     partition: u32,
     write: Result<journal::Address>,
+    started: std::time::Instant,
 ) -> Result<Position> {
+    let successful = |store: &mut Store, write| -> Result<Position> {
+        let position = store.finish_append(frame, partition, write)?;
+        if let Some(activity) = &mut store.activity {
+            activity.publish(started.elapsed());
+        }
+        Ok(position)
+    };
     let Some(offset) = frame.offset else {
-        return with_store(&b.store, |store| {
-            store.finish_append(frame, partition, write)
-        });
+        return with_store(&b.store, |store| successful(store, write));
     };
     let mut store = b.store.lock().expect("store mutex poisoned");
     let ready = store
@@ -305,7 +313,7 @@ fn finish_publish(
             .wait_while(store, |s| !s.can_publish(offset))
             .expect("store mutex poisoned");
     }
-    let result = store.finish_append(frame, partition, write);
+    let result = successful(&mut store, write);
     ready.notify_all();
     result
 }
@@ -434,6 +442,7 @@ struct Settlement {
     action: String,
     #[serde(default)]
     delay_ms: i64,
+    reason: Option<String>,
 }
 #[derive(Deserialize)]
 struct Completion {
@@ -484,17 +493,8 @@ async fn settle(
     Path((topic, group)): Parts,
     Json(q): Json<Settlement>,
 ) -> Reply {
-    b.run(move |s| {
-        s.settle(
-            &topic,
-            &group,
-            q.offset,
-            q.generation,
-            &q.action,
-            q.delay_ms,
-        )
-    })
-    .await?;
+    b.run(move |s| s.apply_settlement(&topic, &group, &q))
+        .await?;
     Ok(Json(json!({"ok":true})))
 }
 
@@ -847,6 +847,10 @@ async fn main() -> Result<()> {
     let retention_topics = retention::configure(&mut store)?;
     let pack_min_age = packing::configure(&mut store)?;
     let retire = retire::configure(&mut store)?;
+    let dashboard = operations::enabled()?;
+    if dashboard {
+        operations::init(&mut store)?;
+    }
     let recovered = store.recovered_frames;
     let broker = Broker::new(store);
     if !retention_topics.is_empty() {
@@ -927,6 +931,11 @@ async fn main() -> Result<()> {
         .route("/tasks/{task}/move", post(move_task))
         .route("/stats", get(stats))
         .route("/ws", get(websocket::upgrade));
+    let app = if dashboard {
+        app.merge(operations::routes())
+    } else {
+        app
+    };
     #[cfg(feature = "bench-lock-timing")]
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]

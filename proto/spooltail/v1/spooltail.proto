@@ -127,6 +127,8 @@ message SettleRequest {
   int64 generation = 4;
   SettlementAction action = 5;
   int64 delay_ms = 6;
+  // Only for dead letters. Nonblank UTF-8 up to 1024 bytes.
+  optional string reason = 7;
 }
 message DeadLetterListRequest {
   string topic = 1;
@@ -144,6 +146,7 @@ message DeadLetterSummary {
   int64 generation = 4;
   // Current work placement.
   uint32 partition = 5;
+  optional string reason = 6;
 }
 message DeadLetterPage {
   repeated DeadLetterSummary entries = 1;
@@ -157,6 +160,7 @@ message DeadLetter {
   Record record = 1;
   int64 generation = 2;
   uint32 partition = 3;
+  optional string reason = 4;
 }
 message DeadLetterRedriveRequest {
   string topic = 1;

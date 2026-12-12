@@ -96,6 +96,7 @@ class DeadLetterSummary:
     event_id: str
     generation: int
     partition: int = 0
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +104,7 @@ class DeadLetter:
     record: Record
     generation: int
     partition: int = 0
+    reason: str | None = None
 
 
 class SettlementAction(IntEnum):
@@ -408,7 +410,7 @@ class SpooltailClient:
         )
 
     async def settle(
-        self, lease: Lease, action: SettlementAction, *, delay_ms: int = 0
+        self, lease: Lease, action: SettlementAction, *, delay_ms: int = 0, reason: str | None = None
     ) -> None:
         """Acknowledge, renew, retry, or dead-letter a lease."""
         request = wire.SettleRequest(
@@ -418,6 +420,7 @@ class SpooltailClient:
             generation=lease.generation,
             action=action,
             delay_ms=delay_ms,
+            reason=reason,
         )
         with _translate_conflict("lease expired, settled or superseded"):
             await self._stub.Settle(request, timeout=self._timeout)
@@ -478,7 +481,7 @@ class SpooltailClient:
             timeout=self._timeout,
         )
         return [
-            DeadLetterSummary(e.offset, e.task_id, e.event_id, e.generation, e.partition)
+            DeadLetterSummary(e.offset, e.task_id, e.event_id, e.generation, e.partition, e.reason or None)
             for e in page.entries
         ]
 
@@ -493,7 +496,7 @@ class SpooltailClient:
             if error.code() == grpc.StatusCode.NOT_FOUND:
                 return None
             raise
-        return DeadLetter(_record(entry.record), entry.generation, entry.partition)
+        return DeadLetter(_record(entry.record), entry.generation, entry.partition, entry.reason or None)
 
     async def redrive_dead_letter(
         self, topic: str, group: str, offset: int, generation: int

@@ -213,3 +213,17 @@ git push origin "refs/tags/v${sdk_version}"
 ```
 
 GitHub Actions builds the source distribution and wheel, tests the installed wheel against a broker built from the tagged revision, and attaches both distributions to a versioned GitHub Release.
+
+### Explain a dead letter
+
+With broker and client 0.0.9 or newer, supply an optional reason when moving
+a failed delivery out of the ready queue.
+
+```python
+await client.settle(lease, SettlementAction.DEAD_LETTER, reason="Missing target language")
+```
+
+The reason must contain nonblank text and fit in 1,024 UTF-8 bytes.
+`list_dead_letters` and `get_dead_letter` expose it as `reason`. It defaults to
+`None` for older records. Redriving clears the reason for that generation.
+Choose text suitable for operators and omit credentials or private payloads.

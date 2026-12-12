@@ -1,0 +1,107 @@
+"""Exercise opt-in monitoring on a real, disposable broker with no service dependencies."""
+import json
+import os
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from time import monotonic, sleep
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+BINARY = Path("target/release/spooltail")
+API = "/dashboard/api/"
+WORK = "/topics/jobs/work/operators/"
+
+
+@contextmanager
+def broker(directory, mode, enabled):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SPOOLTAIL_")}
+    env.update(SPOOLTAIL_LISTEN="127.0.0.1:0", SPOOLTAIL_DATA=directory, SPOOLTAIL_INDEX_MODE=mode)
+    if enabled:
+        env["SPOOLTAIL_DASHBOARD"] = "1"
+    with subprocess.Popen([BINARY], env=env, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            first = process.stdout.readline().split()
+            assert first and first[0] == "Listening", first
+            url = "http://" + first[1]
+
+            def request(path, body=None, status=200):
+                req = Request(url + path, data=json.dumps(body).encode() if body is not None else None,
+                              headers={"Content-Type": "application/json"})
+                try:
+                    response = urlopen(req, timeout=10)
+                except HTTPError as exc:
+                    response = exc
+                with response:
+                    assert response.status == status, (path, response.status, response.read())
+                    if status == 200 and path.startswith(API):
+                        assert response.headers["Cache-Control"] == "no-store"
+                    if status == 200:
+                        return json.load(response)
+
+            yield url, request
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def check(mode):
+    with tempfile.TemporaryDirectory() as data:
+        task = "invoice/<test> + ☕"
+        event = {"task_id": task, "event_id": "received"}
+        timeline = API + "tasks?" + urlencode({"task_id": task})
+        with broker(data, mode, False) as (_, api):
+            api(API + "overview", status=404)
+            api("/dashboard/", status=404)
+            offset = api("/topics/jobs/records", event)["offset"]
+            lease = api(WORK + "claim", {"lease_ms": 60000})
+            generation = lease["generation"]
+        with broker(data, mode, True) as (url, api):
+            assert api(API + "overview")["active_leases"] == 1
+            assert api(timeline)["items"][0]["leases"][0]["at_ms"] is None
+            assert api(API + "queues")["items"][0]["leased"] == 1
+            api(API + "queues?after=broken", status=400)
+            api(API + "tasks?before=0", status=400)
+            body = {"offset": offset, "generation": generation, "action": "dead-letter"}
+            api(WORK + "settle", {**body, "reason": " "}, status=400)
+            api(WORK + "settle", {**body, "reason": "No matching customer"})
+            item, = api(API + "dead-letters")["items"]
+            assert item["reason"] == "No matching customer" and item["task_id"] == task
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                claim = pool.submit(api, WORK + "claim", {"lease_ms": 30000, "wait_ms": 3000})
+                deadline = monotonic() + 2
+                while not api(API + "overview")["waiting_workers"]:
+                    assert monotonic() < deadline
+                    sleep(0.02)
+                redrive = WORK + f"dead-letters/{offset}/redrive"
+                api(redrive, {"generation": generation + 1}, status=409)
+                api(redrive, {"generation": generation})
+                second = claim.result(timeout=3)
+                assert second["generation"] > generation
+            assert api(API + "dead-letters")["items"] == []
+            api(WORK + "complete", {
+                "offset": offset, "generation": second["generation"], "status_topic": "status",
+                "event": {"task_id": task, "event_id": "end", "status": "completed"},
+            })
+            assert api(API + "overview")["published_total"] == 1
+            streams = "/topics/status/streams/"
+            record = api(streams + "audit/next")
+            api(streams + "audit/commit", {"offset": record["offset"]})
+            api(streams + "managed/members", {"member_id": "one", "lease_ms": 30000})
+            plain, managed = api(API + "consumers")["items"]
+            assert plain["partition"] is None and plain["lag"] == 0
+            assert managed["member_id"] == "one" and managed["lag"] == 1
+        with broker(data, mode, True) as (_, api):
+            status, work = api(timeline)["items"]
+            assert status["event"]["status"] == "completed"
+            assert [lease["state"] for lease in work["leases"]] == ["done", "pending", "retry", "dead"]
+            assert api(API + "overview")["published_total"] == 0
+        print(f"PASS operator API, initial opt-out, restart, leases, lag and redrive ({mode})")
+
+
+if __name__ == "__main__":
+    for index_mode in ("shared", "partitioned"):
+        check(index_mode)

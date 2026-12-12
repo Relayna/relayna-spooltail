@@ -93,6 +93,9 @@ jobs:
           SPOOLTAIL_INDEX_MODE: partitioned
         run: uv run --python 3.11 --script tests/acceptance.py --events 1000
 
+      - name: Verify operator API on both index modes
+        run: python3 tests/operator_acceptance.py
+
       - name: Run gRPC acceptance tests
         run: uv run --python 3.13 --script tests/grpc_acceptance.py
 

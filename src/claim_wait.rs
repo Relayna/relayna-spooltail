@@ -49,6 +49,15 @@ impl Waiting {
 }
 
 impl ClaimWaiters {
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = (&str, &str, usize)> {
+        self.0.iter().flat_map(|(topic, scopes)| {
+            scopes.iter().filter_map(move |((group, _), scope)| {
+                let n = scope.signal.strong_count();
+                (n > 0).then_some((topic.as_str(), group.as_str(), n))
+            })
+        })
+    }
+
     fn subscribe(&mut self, topic: &str, group: &str, partition: Option<u32>) -> Waiting {
         let key = (group.to_owned(), partition);
         let existing = self
@@ -145,8 +154,12 @@ impl Store {
         lease_ms: i64,
         partition: Option<u32>,
     ) -> Result<Option<Claim>> {
+        let started = Instant::now();
         let result = self.claim(topic, group, lease_ms, partition)?;
         if let Some(claim) = &result {
+            if let Some(activity) = &mut self.activity {
+                activity.claim(started.elapsed());
+            }
             self.claim_waiters
                 .leased(topic, group, claim, self.work.lease_limits);
         }
