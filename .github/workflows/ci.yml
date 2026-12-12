@@ -96,8 +96,18 @@ jobs:
       - name: Test dashboard views and collect JavaScript coverage
         run: |
           set -o pipefail
-          node --test --experimental-test-coverage tests/dashboard.test.js | tee coverage/dashboard.txt
-          grep 'app.js' coverage/dashboard.txt >> "$GITHUB_STEP_SUMMARY"
+          node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs | tee coverage/dashboard.txt
+          grep -E 'app.js|watch-task.js' coverage/dashboard.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check read-only task inspection and collect coverage
+        env:
+          COVERAGE_FILE: coverage/.inspector
+        run: |
+          uv run --no-project --python 3.11 --with coverage==7.18.0 bash -e <<'SH'
+          coverage run --branch --source=tools.inspect_task -m unittest discover -s tests -p 'test_inspect_task.py'
+          coverage xml -o coverage/inspector.xml
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          SH
 
       - name: Verify operator API on both index modes
         run: python3 tests/operator_acceptance.py
@@ -125,6 +135,7 @@ jobs:
             coverage/rust.lcov
             coverage/python.xml
             coverage/dashboard.txt
+            coverage/inspector.xml
           if-no-files-found: error
 
       - name: Test replay with the optional native decoder and NumPy

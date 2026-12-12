@@ -93,3 +93,22 @@ uv run --script benchmarks/work_claims.py --mode partitioned
 The driver creates a temporary volume for each size, writes the acceptance suite's journal fixture and lets the broker index it. With the broker stopped, the driver seeds one acknowledged lease per record in a single group. After restart it measures the first empty claim separately. It then reports p50 and p95 for empty claims, queue statistics and successful claims over a reused loopback HTTP connection. Each cycle adds and acknowledges one new job. The partitioned run upgrades the same fixture format to partitioned indexes.
 
 Spooltail caches the prefix of records already leased by each work group, separately for global and partition-scoped reads. The first claim or statistics query after startup can walk that prefix once. Moving a task invalidates the affected destination prefixes. Subsequent claims merge unclaimed records with due retries and expired leases in offset order. Statistics still count outstanding work and dead letters, and an unclaimed gap can limit how far the prefix advances. A lease starts after work selection and the payload read. Allow time for the durable lease commit, network delivery, processing and settlement when choosing its duration.
+
+### Release comparison on a drained queue
+
+Timings below are HTTP round trips in milliseconds, **p50 / p95**, measured on one Apple M1 Pro running macOS. The 0.0.8 and 0.0.9 release builds used one partition, the shared SQLite index, a persistent loopback connection and the dashboard disabled. Each history size started from a fresh offline fixture of acknowledged jobs. Each measurement used five warm-ups and 50 samples. For successful claims the driver published and acknowledged one new job at a time.
+
+| Acknowledged jobs | Version | Claim one new job | Empty claim | Empty queue stats | Publish, claim and ack |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | 0.0.8 | 1.01 / 1.29 | 0.71 / 1.17 | 0.78 / 3.07 | 6.72 / 8.01 |
+| 1,000 | 0.0.9 | 0.86 / 1.79 | 0.43 / 1.01 | 0.33 / 0.57 | 7.83 / 11.10 |
+| 10,000 | 0.0.8 | 5.73 / 6.21 | 5.10 / 5.44 | 6.35 / 6.69 | 11.11 / 14.45 |
+| 10,000 | 0.0.9 | 0.84 / 2.37 | 0.23 / 0.35 | 0.20 / 0.29 | 6.85 / 14.17 |
+| 100,000 | 0.0.8 | 58.16 / 63.95 | 57.53 / 58.34 | 71.58 / 73.74 | 63.86 / 69.26 |
+| 100,000 | 0.0.9 | 0.80 / 1.02 | 0.36 / 0.71 | 0.36 / 0.51 | 6.47 / 7.76 |
+
+**First lookup still costs more.** In a separate run of the checked-in driver with 100,000 acknowledged jobs, the first empty claim after restart took 52.72 ms with a shared index and 46.87 ms with partitioned indexes. The first request can take longer than the requested lease duration. In the original 25 ms lease test, immediate acknowledgements succeeded on 10 of 10 attempts in 0.0.9 and 0 of 10 in 0.0.8. The new leases had 20–25 ms left when received locally.
+
+**Contention.** With 10,000 acknowledged jobs and 16 workers waiting in one group, the median time for an unrelated latest-status read immediately after publishing a job fell from 78.45 to 0.56 ms. This compares the median of three trial medians with 20 measured cycles following three warm-ups per trial. Each worker used a separate connection.
+
+These samples describe a drained queue on a single host. At 1,000 jobs, end-to-end median latency increased by 1.11 ms in this run, including a 0.87 ms increase in publish time. Storage sync, scheduler load, ready backlog and active leases can change the result. Measure with your own workload before setting a lease or service objective.

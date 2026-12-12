@@ -22,6 +22,18 @@ The dashboard is off by default. The HTML, styles, JavaScript and icons ship in 
 4. Once the underlying issue is resolved, select **Redrive…** and **Confirm redrive**. A worker can immediately claim the record at its original offset. The browser sends the inspected generation. If the result is ambiguous, check the queue or retry that generation. A changed generation requires a fresh inspection. A successful receipt means that generation was requeued, even if another worker has already picked it up.
 5. If downstream processing is behind, open **Consumers**. Compare each stream group's checkpoint, latest retained offset, lag and partition owner. Lag counts retained records beyond the checkpoint. A retention gap means the group lost access to some unprocessed records. Check the consumer’s recovery policy before changing its progress. Managed groups show active member assignments and lease expiries. Manual readers maintain their own assignments.
 
+## Inspect from a terminal
+
+The [task inspector](../tools/inspect_task.py) uses Python 3.11 or newer. With the dashboard enabled, run this command from the repository root and substitute your own ID, topic names and work group.
+
+```sh
+python3 tools/inspect_task.py T7 --work-topic jobs --group operators --status-topic status
+```
+
+The command reads the queue summary and walks the retained event pages for this ID. It prints events and lease transitions in reverse order with UTC timestamps. It makes only GET requests. The broker returns full events, but the command omits raw payloads and hides failure reasons unless you pass `--show-reasons`. Use a trusted terminal for sensitive identifiers or reasons.
+
+Omit `--status-topic` to include statuses across topics. Use `--broker` to override the default `http://127.0.0.1:7474`. Exit code 0 means at least one matching retained event, 1 means no match and 2 indicates invalid arguments or a request failure.
+
 ## Read the overview
 
 - **Publish and claim rates** average successful operations over up to 60 completed one-second intervals. Idle intervals count toward the elapsed window. Mean latency weights each interval by its operation count. Claim timing measures successful acquisition and excludes time parked waiting for work. The broker measures these times internally. Network and client overhead are separate.

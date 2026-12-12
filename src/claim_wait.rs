@@ -95,13 +95,10 @@ impl ClaimWaiters {
 
     // Workers skipped by notify_one must still notice the new lease expiring.
     // Advance their local timers without making them run another SQL query.
-    fn leased(&self, topic: &str, group: &str, claim: &Claim, quotas: bool) {
+    fn leased(&self, topic: &str, group: &str, claim: &Claim, quotas: bool, remaining: i64) {
         if self.0.is_empty() {
             return;
         }
-        let remaining = claim
-            .lease_until_ms
-            .saturating_sub(now().unwrap_or(i64::MAX));
         let at = Instant::now() + Duration::from_millis(remaining.max(0) as u64);
         for (name, scopes) in &self.0 {
             if !quotas && name != topic {
@@ -157,11 +154,17 @@ impl Store {
         let started = Instant::now();
         let result = self.claim(topic, group, lease_ms, partition)?;
         if let Some(claim) = &result {
+            // A slow sync can consume even a freshly started lease. Arm
+            // sibling timers before reporting the expired attempt to its caller.
+            let remaining = claim.lease_until_ms.saturating_sub(now()?);
+            self.claim_waiters
+                .leased(topic, group, claim, self.work.lease_limits, remaining);
+            if remaining <= 0 {
+                return Err(Problem::StaleLease("lease expired during claim commit").into());
+            }
             if let Some(activity) = &mut self.activity {
                 activity.claim(started.elapsed());
             }
-            self.claim_waiters
-                .leased(topic, group, claim, self.work.lease_limits);
         }
         Ok(result)
     }
@@ -353,6 +356,29 @@ mod tests {
         }
         generations.sort();
         assert_eq!(generations, [1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn expired_commit_is_reported_and_work_is_immediately_reclaimable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let offset = store.append("work", serde_json::json!({"task_id":"t","event_id":"a"}))?;
+        store.db.commit_hook(Some(|| {
+            std::thread::sleep(Duration::from_millis(15));
+            false
+        }))?;
+        let err = store
+            .try_claim("work", "workers", 5, None)
+            .err()
+            .expect("stale lease");
+        assert!(matches!(
+            err.downcast_ref::<Problem>(),
+            Some(Problem::StaleLease(_))
+        ));
+        store.db.commit_hook(None::<fn() -> bool>)?;
+        let retry = store.try_claim("work", "workers", 30000, None)?.unwrap();
+        assert_eq!((retry.record.offset, retry.generation), (offset, 2));
         Ok(())
     }
 

@@ -247,6 +247,26 @@ async fn dead_letters(State(b): State<Broker>, Query(q): Query<Page>) -> Reply {
     Ok(Json(result))
 }
 
+// A global cursor may switch to partitioned ownership between the page
+// query and this row. Skip that obsolete scope until the next refresh.
+fn current_lag(
+    s: &Store,
+    topic: &str,
+    group: &str,
+    partition: Option<u32>,
+) -> Result<Option<crate::subscriptions::StreamLag>> {
+    match s.stream_lag(topic, group, partition) {
+        Ok(lag) => Ok(Some(lag)),
+        Err(error)
+            if partition.is_none()
+                && matches!(error.downcast_ref::<Problem>(), Some(Problem::Conflict(_))) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn consumers(State(b): State<Broker>, Query(q): Query<Page>) -> Reply {
     let after: (String, String, i64) = q.cursor()?;
     let groups=b.run(move |s| {
@@ -284,9 +304,12 @@ async fn consumers(State(b): State<Broker>, Query(q): Query<Page>) -> Reply {
         item["topic"] = json!(topic);
         item["group"] = json!(group);
         item["partition"] = json!(partition);
-        let lag = b
-            .run(move |s| s.stream_lag(&topic, &group, partition))
-            .await?;
+        let Some(lag) = b
+            .run(move |s| current_lag(s, &topic, &group, partition))
+            .await?
+        else {
+            continue;
+        };
         item["checkpoint"] = json!(lag.checkpoint);
         item["latest_offset"] = json!(lag.latest_offset);
         item["lag"] = json!(lag.lag);
@@ -485,6 +508,31 @@ mod tests {
 
     #[tokio::test]
     async fn completing_a_lease_releases_an_independent_waiting_group() -> Result<()> {
+        check_completion("status", 1).await
+    }
+
+    #[tokio::test]
+    async fn same_topic_completion_releases_both_offsets_for_other_groups() -> Result<()> {
+        check_completion("work", 2).await
+    }
+
+    #[test]
+    fn consumer_page_skips_an_obsolete_global_scope_after_a_rebalance() -> Result<()> {
+        let dir = tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.append("events", json!({"task_id":"x","event_id":"a"}))?;
+        assert_eq!(current_lag(&s, "events", "readers", None)?.unwrap().lag, 1);
+        s.join_stream_group("events", "readers", "m", 30000)?;
+        assert!(current_lag(&s, "events", "readers", None)?.is_none());
+        assert_eq!(
+            current_lag(&s, "events", "readers", Some(0))?.unwrap().lag,
+            1
+        );
+        assert!(current_lag(&s, "events", "readers", Some(99)).is_err());
+        Ok(())
+    }
+
+    async fn check_completion(status_topic: &str, count: usize) -> Result<()> {
         let dir = tempdir()?;
         let mut s = Store::open(dir.path())?;
         let offset = s.append("work", json!({"task_id":"job","event_id":"request"}))?;
@@ -496,7 +544,7 @@ mod tests {
             generation: claim.generation,
         };
         let mut result = Frame::new(
-            "status".into(),
+            status_topic.into(),
             json!({"task_id":"job","event_id":"result","status":"completed"}),
             Some(lease),
         )?;
@@ -504,12 +552,15 @@ mod tests {
             panic!("expected fresh event")
         };
         let b = Broker::new(s);
-        let reader = b.clone();
-        let worker = tokio::spawn(async move {
-            reader
-                .claim_work("work".into(), "b".into(), 30000, None, 3000)
-                .await
-        });
+        let mut workers = tokio::task::JoinSet::new();
+        for _ in 0..count {
+            let reader = b.clone();
+            workers.spawn(async move {
+                reader
+                    .claim_work("work".into(), "b".into(), 30000, None, 3000)
+                    .await
+            });
+        }
         tokio::time::timeout(Duration::from_secs(1), async {
             while b
                 .store
@@ -517,8 +568,9 @@ mod tests {
                 .unwrap()
                 .claim_waiters
                 .waiting()
-                .next()
-                .is_none()
+                .map(|(_, _, n)| n)
+                .sum::<usize>()
+                < count
             {
                 tokio::task::yield_now().await;
             }
@@ -529,8 +581,14 @@ mod tests {
             let write = s.journal(0)?.try_lock()?.append(&result, 0, &body);
             s.finish_append(&result, 0, write)?;
         }
-        let claimed = tokio::time::timeout(Duration::from_secs(1), worker).await???;
-        assert_eq!(claimed.unwrap().record.offset, offset);
+        let mut offsets = Vec::new();
+        while let Some(worker) =
+            tokio::time::timeout(Duration::from_secs(1), workers.join_next()).await?
+        {
+            offsets.push(worker??.unwrap().record.offset);
+        }
+        offsets.sort_unstable();
+        assert_eq!(offsets, (offset..offset + count as i64).collect::<Vec<_>>());
         Ok(())
     }
 

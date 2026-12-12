@@ -749,8 +749,9 @@ def crash_during_completion(broker):
     topic = "crash.tasks"
     work = f"/topics/{topic}/work/workers"
     offset = broker.publish(task, "queued", topic)
-    first = broker.request(work + "/claim", {"lease_ms": 1})
-    time.sleep(0.01)
+    # First obtain an active lease, then deliberately let it expire.
+    first = broker.request(work + "/claim", {"lease_ms": 150})
+    time.sleep(max(0, first["lease_until_ms"] / 1000 - time.time()) + 0.01)
     event = {"task_id": task, "event_id": "finished", "status": "failed"}
     body = {
         "offset": offset,
