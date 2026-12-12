@@ -26,6 +26,19 @@ cargo build --release --locked
 SPOOLTAIL_DATA=./data SPOOLTAIL_LISTEN=127.0.0.1:7474 ./target/release/spooltail
 ```
 
+### Inspect the broker
+
+Set `SPOOLTAIL_DASHBOARD=1` when starting the broker, then open
+[the dashboard](http://127.0.0.1:7474/dashboard/) to inspect traffic, queue
+depth, task history, dead letters and stream consumers. To try it locally,
+run the worker example below against the same process. The dashboard is off
+by default. Keep it on loopback or behind an authenticated gateway that also
+protects the broker API. Operators can see task payloads and redrive work.
+
+The [operator guide](docs/dashboard.md) covers filtering, timing, history limits
+and how to investigate a stuck task. Workers on HTTP, gRPC or the Python SDK
+can include a short `reason` when dead-lettering a task.
+
 ### Run a worker and resume its task
 
 In another terminal in this checkout, run the [worker example](examples/worker.py) with Python 3.11 or later. It uses HTTP and the Python standard library.

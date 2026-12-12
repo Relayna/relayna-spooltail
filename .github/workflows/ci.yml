@@ -93,6 +93,12 @@ jobs:
           SPOOLTAIL_INDEX_MODE: partitioned
         run: uv run --python 3.11 --script tests/acceptance.py --events 1000
 
+      - name: Test dashboard views and collect JavaScript coverage
+        run: |
+          set -o pipefail
+          node --test --experimental-test-coverage tests/dashboard.test.js | tee coverage/dashboard.txt
+          grep 'app.js' coverage/dashboard.txt >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify operator API on both index modes
         run: python3 tests/operator_acceptance.py
 
@@ -118,6 +124,7 @@ jobs:
           path: |
             coverage/rust.lcov
             coverage/python.xml
+            coverage/dashboard.txt
           if-no-files-found: error
 
       - name: Test replay with the optional native decoder and NumPy

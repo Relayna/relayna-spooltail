@@ -60,6 +60,17 @@ def check(mode):
             lease = api(WORK + "claim", {"lease_ms": 60000})
             generation = lease["generation"]
         with broker(data, mode, True) as (url, api):
+            for path, mime, marker in [
+                ("/dashboard", "text/html", b"Spooltail"),
+                ("/dashboard/app.js", "text/javascript", b"redrive"),
+                ("/dashboard/style.css", "text/css", b"@media"),
+            ]:
+                with urlopen(url + path, timeout=5) as response:
+                    assert response.headers.get_content_type() == mime
+                    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+                    assert response.headers["X-Content-Type-Options"] == "nosniff"
+                    assert marker in response.read()
+            api("/dashboard/index.sqlite", status=404)
             assert api(API + "overview")["active_leases"] == 1
             assert api(timeline)["items"][0]["leases"][0]["at_ms"] is None
             assert api(API + "queues")["items"][0]["leased"] == 1

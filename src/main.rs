@@ -3,6 +3,7 @@ mod bench_lock;
 #[cfg(feature = "bench-tls")]
 mod bench_tls;
 mod claim_wait;
+mod dashboard;
 mod feedback;
 mod grpc;
 mod http_errors;
@@ -932,7 +933,7 @@ async fn main() -> Result<()> {
         .route("/stats", get(stats))
         .route("/ws", get(websocket::upgrade));
     let app = if dashboard {
-        app.merge(operations::routes())
+        app.merge(operations::routes()).merge(dashboard::routes())
     } else {
         app
     };
