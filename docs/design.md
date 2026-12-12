@@ -72,3 +72,19 @@ Relayna’s existing Python SDK defines transport envelopes, aliases, routing, s
 Review the released SDK sources for [publisher behavior](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/rabbitmq/client.py), [task and retry settlement](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/consumer/task_consumer.py), [status ingestion](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/hub.py), [historical replay](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/history.py), and [SSE resume](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/stream.py).
 
 Retiring Redis across Relayna also covers workflow contract state, child-task lookups, DLQ indexes, observation stores and service feeds. The prototype exercises event delivery, work delivery, and atomic task completion. Production features still to design include public SDK compatibility, replicated commit and failover, authenticated namespaces, durable snapshots, physical retention and compaction, and load-tested backpressure. Kafka wire compatibility is a separate product decision.
+
+## Blocking claim notifications
+
+When an empty claim opts into a wait, the broker registers it before releasing
+the store lock. A single append wakes one waiter per matching topic, group and
+partition scope. An unscoped waiter and a partition-specific waiter can race for
+the same work. The lease transaction still decides ownership. Distinct groups
+remain independent.
+
+A successful claim also updates sleeping workers’ local expiry timers. This
+lets another worker reclaim abandoned work without a new publish or an
+immediate database query by every waiter. If timer updates overflow, waiters
+recheck the database. Changes that can affect several eligibility decisions,
+such as a task move, delayed retry or a shared quota release, still wake a
+broader set of waiters. A wait deadline limits parking time, and storage and
+scheduling latency can extend the total request duration.
