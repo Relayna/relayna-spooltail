@@ -37,3 +37,4 @@ tonic-prost-build = "0.14.9"
 [dev-dependencies]
 rusqlite = { version = "0.43", features = ["hooks"] }
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
