@@ -1,0 +1,17 @@
+# Fresh installations only. See docs/aks-recovery.md before migrating a PVC.
+image:
+  repository: ghcr.io/relayna/relayna-spooltail
+
+persistence:
+  storageClassName: spooltail-premium-zrs
+  size: 32Gi
+  keep: true
+
+nodeSelector:
+  kubernetes.io/os: linux
+  kubernetes.io/arch: amd64
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi

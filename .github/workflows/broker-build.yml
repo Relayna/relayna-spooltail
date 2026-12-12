@@ -11,6 +11,8 @@ on:
       - 'src/**'
       - 'proto/**'
       - 'deploy/helm/spooltail/**'
+      - 'deploy/aks/**'
+      - 'tests/helm_deployment.py'
   push:
     tags: ['broker-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
@@ -67,6 +69,19 @@ jobs:
           chart_version=$(helm show chart deploy/helm/spooltail | awk '/^appVersion:/ {print $2}')
           test "$version" = "$chart_version"
           echo "number=$version" >> "$GITHUB_OUTPUT"
+
+      # Older tags selected for republishing predate the deployment tests.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: inputs.broker_tag == '' || hashFiles('tests/helm_deployment.py') != ''
+        with:
+          version: '0.13.9'
+          enable-cache: false
+
+      - name: Test default, upgraded and replicated storage deployments
+        if: inputs.broker_tag == '' || hashFiles('tests/helm_deployment.py') != ''
+        run: |
+          helm lint --strict deploy/helm/spooltail -f deploy/aks/values-aks-zrs.yaml
+          uv run --python 3.11 --script tests/helm_deployment.py
 
       - name: Build the broker with current runtime packages
         env:

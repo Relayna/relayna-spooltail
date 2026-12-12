@@ -1,0 +1,155 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml==6.0.3"]
+# ///
+"""Test the rendered Helm deployment without cluster credentials."""
+
+import subprocess
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CHART = ROOT / "deploy/helm/spooltail"
+AKS = ROOT / "deploy/aks"
+PROFILE = ("-f", AKS / "values-aks-zrs.yaml")
+
+
+def template(*args):
+    return subprocess.run(
+        ["helm", "template", "broker", CHART, "--namespace", "tasks", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+class HelmDeployment(unittest.TestCase):
+    def render(self, *args, claim="broker-data", external=False):
+        result = template(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        objects = list(yaml.safe_load_all(result.stdout))
+        kinds = ["Deployment", "Service"]
+        if not external:
+            kinds.append("PersistentVolumeClaim")
+        self.assertCountEqual([obj["kind"] for obj in objects], kinds)
+        manifests = {obj["kind"]: obj for obj in objects}
+
+        deployment = manifests["Deployment"]["spec"]
+        self.assertEqual(deployment["replicas"], 1)
+        self.assertEqual(deployment["strategy"], {"type": "Recreate"})
+        pod = deployment["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertEqual(pod["securityContext"]["fsGroup"], 10001)
+        self.assertEqual(
+            pod["securityContext"]["seccompProfile"]["type"], "RuntimeDefault"
+        )
+        self.assertEqual(
+            pod["volumes"],
+            [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}],
+        )
+        [broker] = pod["containers"]
+        self.assertEqual(broker["securityContext"]["capabilities"]["drop"], ["ALL"])
+        self.assertFalse(broker["securityContext"]["allowPrivilegeEscalation"])
+        self.assertEqual(
+            broker["volumeMounts"], [{"name": "data", "mountPath": "/data"}]
+        )
+        env = {item["name"]: item["value"] for item in broker["env"]}
+        self.assertEqual(env["SPOOLTAIL_DATA"], "/data")
+
+        service = manifests["Service"]["spec"]
+        self.assertEqual(service["type"], "ClusterIP")
+        self.assertEqual(
+            service["selector"], deployment["template"]["metadata"]["labels"]
+        )
+        ports = {"http": 7474, "grpc": 7443}
+        self.assertEqual({p["targetPort"]: p["port"] for p in service["ports"]}, ports)
+        self.assertEqual(
+            {p["name"]: p["containerPort"] for p in broker["ports"]}, ports
+        )
+        self.assertEqual(
+            broker["readinessProbe"]["httpGet"], {"path": "/partitions", "port": "http"}
+        )
+        for probe in ["startupProbe", "livenessProbe"]:
+            self.assertEqual(broker[probe]["tcpSocket"]["port"], "grpc")
+        startup = broker["startupProbe"]
+        self.assertGreater(
+            deployment["progressDeadlineSeconds"],
+            startup["periodSeconds"] * startup["failureThreshold"],
+        )
+        return manifests.get("PersistentVolumeClaim"), pod, env
+
+    def test_defaults_and_retention_upgrade(self):
+        pvc, pod, env = self.render()
+        self.assertNotIn("SPOOLTAIL_DASHBOARD", env)
+        self.assertNotIn("nodeSelector", pod)
+        self.assertEqual(pvc["metadata"], {"name": "broker-data"})
+        self.assertEqual(
+            pvc["spec"],
+            {
+                "accessModes": ["ReadWriteOnce"],
+                "resources": {"requests": {"storage": "1Gi"}},
+            },
+        )
+        retained, _, _ = self.render("--is-upgrade", "--set", "persistence.keep=true")
+        self.assertEqual(retained["spec"], pvc["spec"])
+        self.assertEqual(retained["metadata"]["name"], pvc["metadata"]["name"])
+        self.assertEqual(
+            retained["metadata"]["annotations"]["helm.sh/resource-policy"], "keep"
+        )
+
+    def test_aks_profile_and_class(self):
+        storage = yaml.safe_load((AKS / "premium-zrs.yaml").read_text())
+        self.assertEqual(storage["kind"], "StorageClass")
+        self.assertEqual(storage["provisioner"], "disk.csi.azure.com")
+        self.assertEqual(storage["parameters"]["skuName"], "Premium_ZRS")
+        self.assertEqual(storage["parameters"]["fsType"], "ext4")
+        self.assertEqual(storage["reclaimPolicy"], "Retain")
+        self.assertEqual(storage["volumeBindingMode"], "WaitForFirstConsumer")
+        pvc, pod, env = self.render(*PROFILE)
+        self.assertEqual(pvc["spec"]["storageClassName"], storage["metadata"]["name"])
+        self.assertEqual(pvc["spec"]["accessModes"], ["ReadWriteOnce"])
+        self.assertEqual(pvc["spec"]["resources"]["requests"]["storage"], "32Gi")
+        self.assertEqual(
+            pvc["metadata"]["annotations"]["helm.sh/resource-policy"], "keep"
+        )
+        self.assertEqual(pod["nodeSelector"]["kubernetes.io/arch"], "amd64")
+        self.assertIn("requests", pod["containers"][0]["resources"])
+        self.assertNotIn("SPOOLTAIL_DASHBOARD", env)
+
+    def test_existing_claim_and_opt_in(self):
+        self.render(
+            "--is-upgrade",
+            "--set-string",
+            "persistence.existingClaim=broker-data",
+            external=True,
+        )
+        _, pod, env = self.render(
+            *PROFILE,
+            "--set-string",
+            "persistence.existingClaim=restored",
+            "--set",
+            "dashboard.enabled=true,startupFailureThreshold=400",
+            external=True,
+            claim="restored",
+        )
+        self.assertEqual(env["SPOOLTAIL_DASHBOARD"], "1")
+        self.assertEqual(pod["containers"][0]["startupProbe"]["failureThreshold"], 400)
+
+    def test_invalid_values_fail_closed(self):
+        for flag, value in [
+            ("--set-string", "dashboard.enabled=false"),
+            ("--set-string", "persistence.keep=false"),
+            ("--set-string", "persistence.existingClaim=wrong/name"),
+            ("--set", "startupFailureThreshold=0"),
+        ]:
+            with self.subTest(value=value):
+                result = template(flag, value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(value.split("=")[0].split(".")[-1], result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
