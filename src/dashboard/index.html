@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Spooltail · Broker dashboard</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <aside>
+    <a class="brand" href="#overview"><svg aria-hidden="true"><use href="#i-layers"/></svg> Spooltail</a>
+    <nav aria-label="Broker">
+      <a href="#overview"><svg aria-hidden="true"><use href="#i-layout-dashboard"/></svg> Overview</a>
+      <a href="#queues"><svg aria-hidden="true"><use href="#i-list-tree"/></svg> Queues</a>
+      <a href="#tasks"><svg aria-hidden="true"><use href="#i-search"/></svg> <span>Task<span class="wide"> explorer</span><span class="compact">s</span></span></a>
+      <a href="#dead-letters"><svg aria-hidden="true"><use href="#i-inbox"/></svg> Dead letters</a>
+      <a href="#consumers"><svg aria-hidden="true"><use href="#i-network"/></svg> Consumers</a>
+    </nav>
+    <div class="host"><svg aria-hidden="true"><use href="#i-server"/></svg> <span id="host"></span></div>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <header>
+      <h1 id="title">Overview</h1>
+      <div class="controls">
+        <span id="updated"></span>
+        <button id="poll" title="Pause automatic refresh" aria-label="Pause automatic refresh">
+          <span class="dot"></span><span id="poll-label">Live · 5s</span><svg aria-hidden="true"><use href="#i-pause"/></svg>
+        </button>
+        <button id="refresh" title="Refresh now" aria-label="Refresh now"><svg aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
+      </div>
+    </header>
+    <noscript>This dashboard needs JavaScript to read broker data.</noscript>
+    <div id="notice" role="status" hidden></div>
+    <div id="error" role="alert" hidden></div>
+
+    <section id="overview" aria-label="Broker overview" hidden>
+      <div class="metrics surface">
+        <article>
+          <h2><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg> Publish rate</h2><strong id="publish-rate"></strong> /s
+          <p id="publish-latency"></p>
+        </article>
+        <article>
+          <h2><svg aria-hidden="true"><use href="#i-arrow-down-left"/></svg> Claim rate</h2><strong id="claim-rate"></strong> /s
+          <p id="claim-latency"></p>
+        </article>
+        <article>
+          <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg> Active leases</h2><strong id="leases"></strong>
+          <p id="waiting"></p>
+        </article>
+        <article>
+          <h2><svg aria-hidden="true"><use href="#i-hard-drive"/></svg> Free disk</h2><strong id="free"></strong>
+          <p id="reserve"></p>
+        </article>
+      </div>
+      <div class="split">
+        <section class="panel surface graph">
+          <div class="row">
+            <h2>Traffic</h2>
+            <div class="switch" role="group" aria-label="Chart metric">
+              <button id="throughput" aria-pressed="true">Rate</button>
+              <button id="latency" aria-pressed="false">Latency</button>
+            </div>
+          </div>
+          <div class="legend"><span>Published</span><span>Claimed</span><span id="unit"></span></div>
+          <canvas id="chart" aria-hidden="true"></canvas>
+          <div class="row">
+            <span id="window"></span>
+            <button class="plain" id="samples">View data <svg aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+          </div>
+        </section>
+        <section class="panel surface">
+          <h2>Journal storage</h2>
+          <div class="total" id="journal"></div>
+          <small id="share"></small>
+          <meter id="packed-share" min="0" max="1" aria-label="Packed share of journal bytes"></meter>
+          <dl id="storage"></dl>
+        </section>
+      </div>
+      <section class="panel surface">
+        <h2>Broker details</h2>
+        <dl id="broker"></dl>
+      </section>
+    </section>
+
+    <section id="browser" aria-labelledby="title" hidden>
+      <form id="search" hidden>
+        <label class="sr-only" for="task-id">Exact task ID</label>
+        <input id="task-id" name="task_id" type="search" placeholder="Enter an exact task ID" autocomplete="off" maxlength="256">
+        <button class="primary"><svg aria-hidden="true"><use href="#i-search"/></svg> Search</button>
+        <a href="#tasks" id="clear" hidden>Clear</a>
+      </form>
+      <section class="surface">
+        <div class="row listing">
+          <h2 id="list-title"></h2>
+          <button id="lookup" hidden><svg aria-hidden="true"><use href="#i-search"/></svg> Inspect queue</button>
+        </div>
+        <div id="content"></div>
+        <footer class="row" hidden>
+          <span id="page"></span>
+          <div class="controls">
+            <button id="previous"><svg aria-hidden="true"><use href="#i-chevron-left"/></svg> Previous</button>
+            <button id="next">Next <svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+          </div>
+        </footer>
+      </section>
+    </section>
+    <p id="loading" role="status">Connecting to broker…</p>
+  </main>
+
+  <dialog aria-labelledby="dialog-title">
+    <div class="row">
+      <h2 id="dialog-title"></h2>
+      <button id="close" aria-label="Close dialog"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="detail"></div>
+  </dialog>
+  <!-- Lucide v0.468.0, https://lucide.dev
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+  <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-arrow-down-left" viewBox="0 0 24 24">
+      <path d="M17 7 7 17" />
+      <path d="M17 17H7V7" />
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24">
+      <path d="M7 7h10v10" />
+      <path d="M7 17 17 7" />
+    </symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24">
+      <path d="m15 18-6-6 6-6" />
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <path d="m9 18 6-6-6-6" />
+    </symbol>
+    <symbol id="i-hard-drive" viewBox="0 0 24 24">
+      <line x1="22" x2="2" y1="12" y2="12" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+      <line x1="6" x2="6.01" y1="16" y2="16" />
+      <line x1="10" x2="10.01" y1="16" y2="16" />
+    </symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24">
+      <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+    </symbol>
+    <symbol id="i-key-round" viewBox="0 0 24 24">
+      <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+      <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+    </symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24">
+      <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" />
+      <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" />
+      <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" />
+    </symbol>
+    <symbol id="i-layout-dashboard" viewBox="0 0 24 24">
+      <rect width="7" height="9" x="3" y="3" rx="1" />
+      <rect width="7" height="5" x="14" y="3" rx="1" />
+      <rect width="7" height="9" x="14" y="12" rx="1" />
+      <rect width="7" height="5" x="3" y="16" rx="1" />
+    </symbol>
+    <symbol id="i-list-tree" viewBox="0 0 24 24">
+      <path d="M21 12h-8" />
+      <path d="M21 6H8" />
+      <path d="M21 18h-8" />
+      <path d="M3 6v4c0 1.1.9 2 2 2h3" />
+      <path d="M3 10v6c0 1.1.9 2 2 2h3" />
+    </symbol>
+    <symbol id="i-network" viewBox="0 0 24 24">
+      <rect x="16" y="16" width="6" height="6" rx="1" />
+      <rect x="2" y="16" width="6" height="6" rx="1" />
+      <rect x="9" y="2" width="6" height="6" rx="1" />
+      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
+      <path d="M12 12V8" />
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24">
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24">
+      <polygon points="6 3 20 12 6 21 6 3" />
+    </symbol>
+    <symbol id="i-refresh-cw" viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24">
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
+    </symbol>
+    <symbol id="i-server" viewBox="0 0 24 24">
+      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+      <line x1="6" x2="6.01" y1="6" y2="6" />
+      <line x1="6" x2="6.01" y1="18" y2="18" />
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </symbol>
+  </svg>
+</body>
+</html>
