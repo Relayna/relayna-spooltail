@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "dashboard": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "keep": { "type": "boolean" },
+        "existingClaim": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        }
+      }
+    },
+    "startupFailureThreshold": { "type": "integer", "minimum": 1, "maximum": 8640 },
+    "nodeSelector": { "type": "object" },
+    "resources": { "type": "object" }
+  }
+}

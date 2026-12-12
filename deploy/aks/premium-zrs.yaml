@@ -1,0 +1,14 @@
+# Cluster administrator prerequisite for values-aks-zrs.yaml.
+# Keep the class independent of any single namespace or Helm release.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: spooltail-premium-zrs
+provisioner: disk.csi.azure.com
+parameters:
+  skuName: Premium_ZRS
+  fsType: ext4
+  cachingMode: None
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

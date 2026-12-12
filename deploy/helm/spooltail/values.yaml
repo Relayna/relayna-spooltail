@@ -8,3 +8,17 @@ persistence:
   size: 1Gi
   # An empty value uses the cluster's default StorageClass.
   storageClassName: ""
+  # Preserve a chart-managed PVC when Helm removes the release.
+  keep: false
+  # Mount an existing, exclusive claim instead of creating a PVC.
+  # Size, storageClassName and keep apply only to chart-managed claims.
+  existingClaim: ""
+
+# Opt in only on a trusted network. The broker has no built-in authentication.
+dashboard:
+  enabled: false
+
+# The startup probe polls every five seconds while the journal recovers.
+startupFailureThreshold: 120
+nodeSelector: {}
+resources: {}
