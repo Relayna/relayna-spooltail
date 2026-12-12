@@ -126,6 +126,9 @@ test("age and space summaries distinguish missing measurements from zero", () =>
 test("the embedded UI needs no external resources or inline execution", () => {
   const source = name => readFileSync(join(__dirname, "../src/dashboard", name), "utf8");
   const html = source("index.html");
+  // Splitting "Tasks" across inline elements exposes "Task s" to assistive technology.
+  assert.match(html, /class="compact">Tasks<\/span>/);
+  assert.match(html, /class="wide">Task explorer<\/span>/);
   assert.deepEqual([...html.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1]), ["./app.js"]);
   assert.match(html, /<link rel="stylesheet" href="\.\/style\.css">/);
   assert.doesNotMatch(html, /<style\b|\son\w+=|\sstyle=|(?:href|src)="https?:/i);
