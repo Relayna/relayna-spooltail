@@ -1,5 +1,7 @@
 # First prototype expectations
 
+This page records the original acceptance plan and historical results. For the current release and limits, see the [overview](index.md).
+
 The prototype answers two questions. Can a worker recover a task after another worker dies? Can a client find the next status for one task after a restart, even when hundreds of thousands of unrelated records intervene? The tests use real segment files, an embedded SQLite index and two network transports.
 
 ## Executable acceptance cases
@@ -18,7 +20,7 @@ The prototype answers two questions. Can a worker recover a task after another w
 | Retention passes a cursor | Move the status read floor past `E41`. Both protocols report a gap and the earliest retained event ID. An existing stream group cannot silently skip an unprocessed expired record. Work leases retain independent semantics. | Process and Rust tests |
 | Segment integrity | An incomplete tail is truncated, a complete corrupt suffix frame fails recovery, a second writer cannot open the volume, and lookups survive segment rotation. | Rust tests |
 
-Run the commands in the [README](../README.md#verify). The Python driver writes the initial journal fixture offline into a fresh temporary directory. Its first startup intentionally builds the index. In the full case this seeds 799,000 events. A disconnected task reader then misses 1,000 ordinary HTTP appends, including the sparse task’s `E42`. Exactly 800,000 events are retained at the measured broker restart. The driver times connection through first missed WebSocket status on loopback and verifies the number of decoded payloads. That sample includes connection setup and excludes broker startup. OS page caches can be warm. This is a correctness workload rather than an AKS latency target.
+Run the commands in the [verification guide](verify.md#broker-and-clients). The Python driver writes the initial journal fixture offline into a fresh temporary directory. Its first startup intentionally builds the index. In the full case this seeds 799,000 events. A disconnected task reader then misses 1,000 ordinary HTTP appends, including the sparse task’s `E42`. Exactly 800,000 events are retained at the measured broker restart. The driver times connection through first missed WebSocket status on loopback and verifies the number of decoded payloads. That sample includes connection setup and excludes broker startup. OS page caches can be warm. This is a correctness workload rather than an AKS latency target.
 
 ## Initial verification
 
@@ -28,7 +30,7 @@ The atomic completion update passed all six Rust tests and the extended 800,000-
 
 ## Comparative benchmarks
 
-The [local comparison](../benchmarks/README.md) runs the released SDK with RabbitMQ and Redis alongside Spooltail. It covers consumer restart, per-task SSE resume, and task completion. The broader AKS workload below adds deployment-level measurements.
+The [local comparison](https://github.com/Relayna/relayna-spooltail/blob/main/benchmarks/README.md) runs the released SDK with RabbitMQ and Redis alongside Spooltail. It covers consumer restart, per-task SSE resume, and task completion. The broader AKS workload below adds deployment-level measurements.
 
 Use the same ordered inputs, stable IDs, payload distribution, topic/task skew, reader population and post-restart publish rate in every arm. Preserve each arm’s pre-crash durable state. Record deployed versions, pod counts, CPU limits, prefetch, deduplication lifetime, persistence and replication settings. Run single-volume and equivalent replicated configurations separately. Keep the reader restart separate from a storage-node failure. Report warm and cold-cache trials and repeated-run distributions.
 
@@ -49,4 +51,4 @@ For the all-record consumer, process and checkpoint through the first 799,000 ev
 4. Decide which released Relayna SDK/Studio features the first adopter needs, whether any existing Kafka/AMQP clients must connect directly, and how to migrate existing public event IDs and durable progress.
 5. Establish limits for payload and page bytes, subscriber fanout, ingestion/backpressure and fairness between service topics. Measure mutex contention, small synchronous writes, segment-file opens per record and ready-queue scans with many settled tasks.
 
-This initial commit supplies the single-broker acceptance workload. The comparative AKS/RabbitMQ/Redis and Kafka runs, cold-cache distributions, storage reclamation and replicated failure tests are future verification work.
+The initial commit supplied the single-broker acceptance workload. The comparative AKS/RabbitMQ/Redis and Kafka runs, cold-cache distributions, storage reclamation and replicated failure tests are future verification work.

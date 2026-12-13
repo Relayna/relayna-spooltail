@@ -1,0 +1,35 @@
+# Relayna Spooltail
+
+Spooltail stores tasks and events on one volume. A pool of workers can share a queue while other readers replay status independently. Start with [one task from publish to restart](quickstart.md) or [choose a delivery model](delivery.md).
+
+## Where to start
+
+| Goal | Guide |
+| --- | --- |
+| Run a worker and see its result | [Local walkthrough](quickstart.md) · [Python client](clients.md#python-client) |
+| Resume a browser or service | [SSE and WebSocket](clients.md#try-replay-with-curl-or-websocket) · [gRPC](clients.md#enable-grpc) · [HTTP routes and errors](api.md) |
+| Settle work or handle cancellation | [Worker lifecycle](workers.md) · [Leases and retries](delivery.md#finish-a-job) |
+| Troubleshoot a stalled task | [Dashboard and read-only inspector](dashboard.md) · [Stream lag and service quotas](partitions.md) |
+| Plan storage and recovery | [Retention and packing](storage.md) · [Docker and Helm](deployment.md) · [AKS recovery](aks-recovery.md) |
+| Understand or change the implementation | [Interactive architecture](spooltail-architecture.html) · [Storage design](design.md) · [Acceptance plan](expectations.md) · [Run checks](verify.md) |
+
+When reading the repository directly, open the interactive HTML file locally. To run the searchable site, follow [Build the documentation](verify.md#build-the-documentation).
+
+## Version and scope
+
+[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) and broker tag `broker-v0.0.9` share revision [61495f0](https://github.com/Relayna/relayna-spooltail/commit/61495f0e0555e44a2ac4499bc037c7dc6cddf52f). At the [tested main revision](https://github.com/Relayna/relayna-spooltail/commit/4abd9ac38b7d5515f6d2db45aa2f863199c4add6), only CI files differed. No source-only broker or client feature is needed for these examples.
+
+| Version | What to check |
+| --- | --- |
+| Broker and Python client 0.0.9 | The dashboard is opt-in. Upgrade both for dead-letter reasons. Earlier events can lack reasons or lease history. |
+| 0.0.8 | Blocking claims require `WaitClaim`. Use an immediate claim with older brokers. |
+| 0.0.7 | Feedback sealing needs support on both sides. Keep the feedback history through finalization. |
+| Helm chart 0.1.3 | The chart packages one broker at 0.0.9. Its chart version is independent of the broker version. |
+
+See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for upgrade details. The `spooltail.v1` schema names the gRPC service contract. The portable `relayna-spooltail` wheel provides the async client. The optional native decoder accelerates selected replay reads.
+
+**Prototype limits.** Run one writer per data directory. The broker has no built-in authentication. TLS on gRPC authenticates the server. Restrict access to the HTTP API, dashboard and gRPC listener. The dashboard can expose payloads and requeue work. Disk replication still requires a single broker and downtime during reattachment. There is no automatic broker failover or general work-topic payload reclamation.
+
+## Where Relayna fits
+
+The [Relayna SDK](https://github.com/Relayna/relayna-sdk) owns task envelopes, HTTP task services and worker integration. [Gateway](https://github.com/Relayna/relayna-gateway) governs service access and [Studio](https://github.com/Relayna/relayna-studio) supports investigation across services. Use [Relayna Deploy](https://github.com/Relayna/relayna-deploy) for stack profiles and [Relayna Examples](https://github.com/Relayna/relayna-examples) for integrated examples. The [component map](https://github.com/Relayna/relayna) describes the wider system.

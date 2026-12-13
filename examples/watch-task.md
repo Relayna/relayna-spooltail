@@ -2,8 +2,8 @@
 
 [watch-task.js](watch-task.js) displays task updates using the browser's built-in `EventSource`. Use a same-origin page so the browser can access the broker. No package installation is required.
 
-1. Start the [local broker](../README.md#run-the-prototype) and publish the two status records for `T7` in the curl example.
-2. Open [the broker's stats URL](http://127.0.0.1:7474/stats) in a browser. In DevTools, create a local snippet with the contents of `watch-task.js` and append the call below. In an app, load the file as a classic script on a page that serves `/topics/` from the same origin.
+1. Start the [local broker](../docs/quickstart.md#start-one-broker) and [publish the two status records for T7](../docs/clients.md#try-replay-with-curl-or-websocket) on a fresh volume.
+2. Open [the broker's stats URL](http://127.0.0.1:22473/stats) in a browser. In DevTools, create a local snippet with the contents of `watch-task.js` and append the call below. In an app, load the file as a classic script on a page that serves `/topics/` from the same origin.
 3. Run the snippet. The console should show the completed `E42` event once. Call `stopWatching()` to disconnect early from an ongoing task.
 
 ```js
@@ -25,6 +25,6 @@ watchTask("status", "T7", {
 
 **Gap.** Try `after: "unknown"`. Decide whether missing history is acceptable. To replay all retained statuses, call `watchTask` again without `after`. Using the earliest retained ID as a cursor would skip that record. Readers that require every transition must recover the missing range elsewhere first.
 
-Use this pattern for an idempotent status display. The browser tracks delivery independently of application processing. For durable consumers, persist progress after applying each update and use [checkpointed replay](../README.md#python-client).
+Use this pattern for an idempotent status display. The browser tracks delivery independently of application processing. For durable consumers, persist progress after applying each update and use [checkpointed replay](../docs/delivery.md).
 
 Run the tests from the repository root with `node --test tests/watch-task.test.mjs`.

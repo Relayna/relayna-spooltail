@@ -1,0 +1,21 @@
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #105958;
+  --md-typeset-a-color: #006862;
+  --md-accent-fg-color: #854116;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #104545;
+  --md-typeset-a-color: #6be1ce;
+  --md-accent-fg-color: #ffbf89;
+}
+.md-typeset img {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: .4rem;
+}
+.md-typeset p:has(> a > img) + p > em:only-child {
+  display: block;
+  font-size: .72rem;
+  line-height: 1.5;
+  margin-top: -.6rem;
+}
+.md-typeset table:not([class]) th { background: var(--md-code-bg-color); }

@@ -4,7 +4,7 @@ This async gRPC client supports Python 3.11 and later.
 
 ## Install from GitHub Releases
 
-Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The commands below target the 0.0.9 release. Until the release is available, install from the checkout as described below.
+Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The [0.0.9 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) includes the portable wheel and a separate optional native decoder source archive. For a complete loopback example with a temporary environment, see [Complete and replay a task](../docs/quickstart.md). Run these commands in an empty directory with an active virtual environment, uv and GitHub CLI.
 
 ```sh
 sdk_version=0.0.9
@@ -18,7 +18,7 @@ For automation, provide `GH_TOKEN` for the `gh` download. A project using uv can
 
 ## Use the client
 
-Start the broker with [gRPC and TLS](../README.md#enable-grpc). Pass the broker CA certificate as PEM bytes for a private CA. Omitting `root_certificates` uses gRPC's default trust roots. For a loopback broker started in plaintext mode, pass `tls=False`. Save the example as `example.py` and run `python example.py` in the environment where the wheel is installed.
+Use a fresh, isolated test volume for this fixed task ID and worker group. Start the broker with [gRPC and TLS](../docs/clients.md#enable-grpc). Pass the broker CA certificate as PEM bytes for a private CA. Omitting `root_certificates` uses gRPC's default trust roots. For a loopback broker started in plaintext mode, pass `tls=False`. Save the example as `example.py` and run `python example.py` in the environment where the wheel is installed.
 
 ```python
 import asyncio
@@ -94,7 +94,7 @@ Choose text suitable for operators and omit credentials or private payloads.
 
 ## Seal feedback before publishing a result
 
-Use the 0.0.7 client with a compatible broker. After resolving ordered feedback through the last event ID, call `await client.seal_feedback(lease, status_topic, control_topic, after=last_resolved_id)`. If it raises `FeedbackPendingError`, resolve the newer feedback and retry. A successful seal returns the durable ID to pass as `finalization_id` to `client.complete()`. Use the same ID to deduplicate external writes across attempts. See [broker seal behavior](../README.md#seal-feedback-before-publishing-artifacts).
+Feedback sealing requires client and broker 0.0.7 or later. After resolving ordered feedback through the last event ID, call `await client.seal_feedback(lease, status_topic, control_topic, after=last_resolved_id)`. If it raises `FeedbackPendingError`, resolve the newer feedback and retry. A successful seal returns the durable ID to pass as `finalization_id` to `client.complete()`. Use the same ID to deduplicate external writes across attempts. See [broker seal behavior](../docs/workers.md#seal-feedback-before-publishing-artifacts).
 
 ## Audit a task
 
@@ -129,7 +129,7 @@ async def project_status(client):
 
 For application state in the same file, initialize your application tables before processing. Pass a synchronous `apply_state(execute)` callback to `commit_batch` and use its executor for application queries and writes. The SDK commits those changes, the outcomes, and the cursor together. Pass an empty outcomes list to advance over records that produce no audit entries. Retrying the same committed batch returns `False` and skips the callback. External effects need their own idempotency handling.
 
-The timeline orders entries by source offset, with inputs before outcomes at the same offset. The producer provides the event ID, and the consumer supplies the outcome actor. The timeline uses the broker's `AuditHistory` RPC to read originals from hot history and the Zstd archive, when a [topic retention policy](../README.md#configure-audit-input-retention) is configured. Deploy a broker that supports this RPC when upgrading the SDK.
+The timeline orders entries by source offset, with inputs before outcomes at the same offset. The producer provides the event ID, and the consumer supplies the outcome actor. The timeline uses the broker's `AuditHistory` RPC to read originals from hot history and the Zstd archive, when a [topic retention policy](../docs/storage.md#configure-audit-input-retention) is configured. Deploy a broker that supports this RPC when upgrading the SDK.
 
 Follow `page.cursor` with the same task and store to keep the first page's input and outcome bounds. A fresh read sees later arrivals. The cursor stays valid while its event moves into the archive. If retention removes the input cursor between pages, the SDK raises `CursorGapError`. A fresh read marks local outcomes whose original input is outside retained history.
 
@@ -202,7 +202,7 @@ The call stops on an empty page. Set `max_records` to bound a run under continuo
 
 Administrators can call `list_partitions()`, `ensure_partition(id)`, `task_partition(task_id)`, and `move_task(task_id, from_partition, to_partition)`. Pass `partition=id` to `claim()` to claim tasks assigned to that partition. For partition-scoped replay, pass it to both `next()` and `commit()`, or to `next_batch()` before committing the returned batch.
 
-`Record.partition` identifies the journal that stored a record. `Lease.partition` identifies the placement at claim time. A moved task's old work record can have a different original partition. Numeric offsets are still globally unique, and `settle()` and `complete()` accept leases issued before the move. See [broker partition operations](../README.md#add-partitions-and-move-tasks) for checkpoint behavior.
+`Record.partition` identifies the journal that stored a record. `Lease.partition` identifies the placement at claim time. A moved task's old work record can have a different original partition. Numeric offsets are still globally unique, and `settle()` and `complete()` accept leases issued before the move. See [broker partition operations](../docs/partitions.md#add-partitions-and-move-tasks) for checkpoint behavior.
 
 For service-based placement, pass `owner_service="urgent"` to the first `publish()` for a task and configure that service in the broker's `SPOOLTAIL_SERVICE_PARTITIONS`. Other services can publish updates with the same task ID. The broker uses the saved placement.
 

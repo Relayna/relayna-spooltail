@@ -1,34 +1,24 @@
 # Spooltail architecture draft
 
-**Status** · Initial proposal and single-node reference prototype. The original deployment observed over 800,000 retained RabbitMQ statuses, 100% CPU on a service restart using `first`, and normal CPU after switching to `next`. The current SDK hub lacks a durable source checkpoint. These observations establish that the two configurations requested different amounts of replay. They do not attribute CPU to decoding, Redis, the broker, or the number of hub instances.
+**Status** · Initial proposal and single-node reference prototype. The original deployment observed over 800,000 retained RabbitMQ statuses, 100% CPU on a service restart using `first`, and normal CPU after switching to `next`. At the time, the SDK hub lacked a durable source checkpoint. These observations establish that the two configurations requested different amounts of replay. They do not attribute CPU to decoding, Redis, the broker, or the number of hub instances.
 
 ## Deployment and storage
 
-Spooltail owns the work queue, retained events, task lookup and live subscriptions. The intended AKS deployment uses broker pods with persistent volumes and stateless SDK/API clients. Each task routes to one shard within its namespace. A topic names a stream of related records, such as `inference.tasks` or `inference.status`. The prototype has one namespace and starts with partition 0. Numeric offsets follow SQLite commit order across every topic and partition, so successive offsets for a task, topic, or partition can be sparse. Event timestamps are producer data.
+Spooltail owns the work queue, retained events, task lookup and live subscriptions. The [AKS profile](aks-recovery.md) runs one broker pod with one persistent volume. SDK and API clients connect over the network. Each task routes to one shard within its namespace. A topic names a stream of related records, such as `inference.tasks` or `inference.status`. The prototype has one namespace and starts with partition 0. Numeric offsets establish a global order across topics and partitions, so successive offsets for a task, topic, or partition can be sparse. Event timestamps are producer data.
 
 Service clients connect to the configured gRPC listener over TCP. TLS is the default, with an explicit plaintext mode. The browser HTTP/SSE listener and gRPC listener share one broker process, including the store, lease and checkpoint state, and post-commit notifications. The versioned Protobuf contract carries the original JSON event in a bytes field.
 
-```mermaid
-flowchart TD
-  P[Publishers and workers] -->|gRPC over TCP| B[Rust broker]
-  C[SSE and WebSocket readers] -->|HTTP listener| B
-  B --> J[Checksummed journal segments]
-  J --> I[Durable task and event-ID indexes]
-  B --> S[Work leases and group cursors]
-  I --> R[Indexed history and live reads]
-  R --> C
-  subgraph V[Persistent volume]
-    J
-    I
-    S
-  end
-```
+![A single broker serves workers and task readers from one volume holding partition journals and SQLite state.](assets/storage.svg)
+
+Open the [interactive architecture guide](spooltail-architecture.html) to trace a task through publication, recovery and replay.
 
 The segment layout puts one copy of an event on disk. A lookup from `(topic, task_id, event_id)` yields a logical offset. An ordered index on `(topic, task_id, offset)` finds the next matching records. Each index entry names a segment, byte position and frame length. A separate topic/offset index serves service-wide readers. The shared SQLite index uses WAL. On a single-journal volume, a separate SQLite connection indexes plain appends with `synchronous=NORMAL` after the journal sync. If power loss rolls back a suffix of these address rows, recovery assigns the same offsets by scanning the physical journal in order. Completion receipts, consumer checkpoints, and all other metadata commit on the `synchronous=FULL` connection. Registering a second partition durably commits the preceding WAL prefix and switches future shared-index appends to that connection, because offsets can then interleave across journals. Its pages and the filesystem cache accelerate hot reads. An alternative first design stored all event values in an embedded ordered key-value engine. Native segments make the sparse task read, checkpoint and crash boundary directly observable at the cost of maintaining a file format.
 
 Each frame consists of a little-endian 32-bit body length, a little-endian CRC32, and UTF-8 JSON containing `topic` and `event`. The prototype rolls files at 8 MiB and caps a frame body at 1 MiB. These are experimental defaults. Segment addresses are private. Clients hold logical event IDs for task subscriptions.
 
 ## Commit, crash and restart
+
+This section describes the default shared SQLite index. See [partitioned indexes](#sqlite-indexes-per-partition) for the alternative commit path.
 
 One broker owns the volume. Each partition serializes appends to its own journal and can flush concurrently with other partitions. The shared index serializes SQLite commits. A successful response means the framed payload was flushed and all its index entries committed. The final committed index row also identifies the end of the indexed prefix. If an append meets an uncertain disk failure, further appends require restart. Startup seeks directly to that position, validates suffix frames, indexes them and discards an incomplete final frame. A checksum mismatch on a complete frame stops recovery for inspection. Starting the API does not entail replaying the journal. A missing or damaged volume is a different failure domain.
 
@@ -67,11 +57,11 @@ Enabling the mode first recovers legacy journal tails with the original allocato
 
 ## Relayna integration boundary
 
-Relayna’s existing Python SDK defines transport envelopes, aliases, routing, status sanitization, bounded recent history, full stream history, terminal statuses and SSE response shapes. Spooltail accepts explicit opaque JSON events with stable IDs and preserves extra fields. The first backend adapter must preserve the SDK’s deterministic ID generation, configured field aliases, metadata filtering, priorities, batching, retry headers, DLQ visibility and latest/history/SSE semantics. In particular, existing SSE falls back to retained history when an ID is unknown. The new native protocol reports a gap. Existing clients need an explicit compatibility policy.
+The original Relayna Python SDK defined transport envelopes, aliases, routing, status sanitization, bounded recent history, full stream history, terminal statuses and SSE response shapes. Spooltail accepts explicit opaque JSON events with stable IDs and preserves extra fields. The original compatibility plan called for preserving the SDK’s deterministic ID generation, configured field aliases, metadata filtering, priorities, batching, retry headers, DLQ visibility and latest/history/SSE semantics. In that version, SSE fell back to retained history when an ID was unknown. Spooltail reports a gap. Existing clients need an explicit compatibility policy.
 
-Review the released SDK sources for [publisher behavior](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/rabbitmq/client.py), [task and retry settlement](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/consumer/task_consumer.py), [status ingestion](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/hub.py), [historical replay](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/history.py), and [SSE resume](https://github.com/sarattha/relayna/blob/v1.14.0/src/relayna/status/stream.py).
+Review the historical v1.14.0 sources for [publisher behavior](https://github.com/Relayna/relayna/blob/v1.14.0/src/relayna/rabbitmq/client.py), [task and retry settlement](https://github.com/Relayna/relayna/blob/v1.14.0/src/relayna/consumer/task_consumer.py), [status ingestion](https://github.com/Relayna/relayna/blob/v1.14.0/src/relayna/status/hub.py), [historical replay](https://github.com/Relayna/relayna/blob/v1.14.0/src/relayna/status/history.py), and [SSE resume](https://github.com/Relayna/relayna/blob/v1.14.0/src/relayna/status/stream.py).
 
-Retiring Redis across Relayna also covers workflow contract state, child-task lookups, DLQ indexes, observation stores and service feeds. The prototype exercises event delivery, work delivery, and atomic task completion. Production features still to design include public SDK compatibility, replicated commit and failover, authenticated namespaces, durable snapshots, physical retention and compaction, and load-tested backpressure. Kafka wire compatibility is a separate product decision.
+For current task services, see the [Relayna SDK](https://github.com/Relayna/relayna-sdk) and the [integration boundary](clients.md#relayna-task-services). The original assessment of Redis dependencies also covered workflow contract state, child-task lookups, DLQ indexes, observation stores and service feeds. The prototype exercises event delivery, work delivery, and atomic task completion. The single-node prototype lacks replicated commit, automatic failover and authenticated namespaces. [Packing and payload retirement](storage.md) have narrower scope than general work-topic reclamation. Kafka wire compatibility is a separate product decision.
 
 ## Blocking claim notifications
 

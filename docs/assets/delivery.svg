@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 344" role="img" aria-labelledby="title desc">
+  <title id="title">Three ways to follow task T7</title>
+  <desc id="desc">A worker claims queued work on jobs. Completing the lease acknowledges that work and adds E42 to status. The audit group commits an offset while a browser saves an event ID.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="#92bdbf"/></marker>
+    <style>
+      text {font: 17px system-ui,sans-serif; fill:#effefc}
+      .label {font-size:15px; letter-spacing:1.4px; font-weight:700; fill:#8fe6cf}
+      .key {font-size:20px; font-weight:650}
+      .line {fill:none;stroke:#92bdbf;stroke-width:2.5;marker-end:url(#arrow)}
+      .card {fill:#173944;stroke:#49717b}
+    </style>
+  </defs>
+  <rect width="820" height="344" rx="14" fill="#0c242e"/>
+  <g class="card">
+    <rect x="24" y="56" width="204" height="84" rx="10"/>
+    <rect x="304" y="56" width="218" height="84" rx="10"/>
+    <rect x="595" y="56" width="201" height="84" rx="10" fill="#155651" stroke="#68c5b7"/>
+    <rect x="24" y="207" width="220" height="112" rx="10"/>
+    <rect x="287" y="207" width="235" height="112" rx="10"/>
+    <rect x="595" y="207" width="201" height="112" rx="10"/>
+  </g>
+  <text class="label" x="24" y="34">WORK TOPIC</text>
+  <text class="label" x="304" y="34">WORKER GROUP</text>
+  <text class="label" x="595" y="34">ATOMIC COMPLETION</text>
+  <text class="key" x="42" y="91">jobs</text>
+  <text x="42" y="119">T7 · queued</text>
+  <text class="key" x="322" y="91">workers</text>
+  <text x="322" y="119">Lease + generation</text>
+  <text class="key" x="613" y="91">Complete</text>
+  <text x="613" y="119">Ack + append E42</text>
+  <path class="line" d="M228 99H298"/><path class="line" d="M522 99H589"/>
+  <path class="line" d="M696 140V201"/>
+  <text class="label" x="42" y="236">TASK READER</text>
+  <text class="key" x="42" y="269">Browser</text>
+  <text x="42" y="298">Resume after E41</text>
+  <text class="label" x="305" y="236">STREAM GROUP</text>
+  <text class="key" x="305" y="269">audit</text>
+  <text x="305" y="298">Commit E41’s offset</text>
+  <text class="label" x="613" y="236">STATUS TOPIC</text>
+  <text class="key" x="613" y="269">status</text>
+  <text x="613" y="298">E41 then E42</text>
+  <path class="line" d="M595 260H528"/>
+  <path class="line" d="M595 232H558V174H134V201"/>
+</svg>

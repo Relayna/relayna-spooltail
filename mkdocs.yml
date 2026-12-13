@@ -1,0 +1,66 @@
+site_name: Relayna Spooltail
+site_url: https://relayna.github.io/relayna-spooltail/
+site_description: Run the single-node broker, deliver work and replay task events.
+repo_name: Relayna/relayna-spooltail
+repo_url: https://github.com/Relayna/relayna-spooltail
+strict: true
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+theme:
+  name: material
+  font: false
+  icon:
+    logo: material/layers-triple
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+plugins:
+  - search
+markdown_extensions:
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+extra_css:
+  - assets/guide.css
+nav:
+  - Overview: index.md
+  - Get started:
+      - Complete and replay a task: quickstart.md
+      - Choose a delivery model: delivery.md
+      - Connect clients: clients.md
+  - Use the broker:
+      - HTTP API and errors: api.md
+      - Worker lifecycle: workers.md
+      - Partitions and consumers: partitions.md
+  - Operate one node:
+      - Operator dashboard: dashboard.md
+      - Storage and retention: storage.md
+      - Docker and Helm: deployment.md
+      - AKS recovery: aks-recovery.md
+  - Engineering:
+      - Storage design: design.md
+      - Acceptance criteria: expectations.md
+      - Verification: verify.md

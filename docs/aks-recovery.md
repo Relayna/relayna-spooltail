@@ -1,32 +1,32 @@
 # Running one Spooltail broker on zone-redundant Azure Disk
 
-The [AKS profile](../deploy/aks/values-aks-zrs.yaml) runs one broker against one persistent volume. [Azure Disk ZRS](https://learn.microsoft.com/en-us/azure/reliability/reliability-storage-disk) synchronously replicates the disk across three zones in one region. After node loss, Kubernetes can schedule a replacement and the Azure Disk CSI driver can reattach the same disk in another zone. **Expect downtime** during eviction, detach, attach and broker recovery. This provides storage replication only. There is no broker consensus, standby reader, cross-region recovery or guaranteed recovery time.
+The [AKS profile](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/aks/values-aks-zrs.yaml) runs one broker against one persistent volume. [Azure Disk ZRS](https://learn.microsoft.com/en-us/azure/reliability/reliability-storage-disk) synchronously replicates the disk across three zones in one region. After node loss, Kubernetes can schedule a replacement and the Azure Disk CSI driver can reattach the same disk in another zone. **Expect downtime** during eviction, detach, attach and broker recovery. This provides storage replication only. There is no broker consensus, standby reader, cross-region recovery or guaranteed recovery time.
 
 ## Fresh installation
 
-Use an AKS cluster with [Azure Disk CSI](https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk), Premium ZRS support in its region, disk quota and spare Linux amd64 capacity across zones. Benchmark journal sync latency and size both the disk and resource requests for your workload. The profile starts at 32 GiB, 250m CPU and 256 MiB of memory.
+Run the chart commands from the repository root with Helm and kubectl. Confirm your cluster context, namespace and permission to provision billable storage before proceeding. Use an AKS cluster with [Azure Disk CSI](https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk), Premium ZRS support in its region, disk quota and spare Linux amd64 capacity across zones. Benchmark journal sync latency and size both the disk and resource requests for your workload. The profile starts at 32 GiB, 250m CPU and 256 MiB of memory.
 
-1. A cluster administrator should create the [storage class](../deploy/aks/premium-zrs.yaml) once. If the name already exists, verify its CSI driver, SKU, binding and reclaim policies against the file before proceeding. The class is shared independently of Helm releases.
+1. A cluster administrator should create the [storage class](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/aks/premium-zrs.yaml) once. If the name already exists, verify its CSI driver, SKU, binding and reclaim policies against the file before proceeding. The class is shared independently of Helm releases.
 
-   ```sh
-   kubectl create -f deploy/aks/premium-zrs.yaml
-   kubectl get storageclass spooltail-premium-zrs -o yaml
-   ```
+    ```sh
+    kubectl create -f deploy/aks/premium-zrs.yaml
+    kubectl get storageclass spooltail-premium-zrs -o yaml
+    ```
 
 2. Install a new release. The [AKS storage class](https://learn.microsoft.com/en-us/azure/aks/concepts-storage) waits for a pod before provisioning. A pending claim before scheduling is normal.
 
-   ```sh
-   helm install spooltail deploy/helm/spooltail --namespace tasks --create-namespace \
-     -f deploy/aks/values-aks-zrs.yaml --wait --timeout 20m
-   kubectl -n tasks get pods,pvc -o wide
-   kubectl get pv "$(kubectl -n tasks get pvc spooltail-data -o jsonpath='{.spec.volumeName}')" -o yaml
-   ```
+    ```sh
+    helm install spooltail deploy/helm/spooltail --namespace tasks --create-namespace \
+      -f deploy/aks/values-aks-zrs.yaml --wait --timeout 20m
+    kubectl -n tasks get pods,pvc -o wide
+    kubectl get pv "$(kubectl -n tasks get pvc spooltail-data -o jsonpath='{.spec.volumeName}')" -o yaml
+    ```
 
 3. Record the claim UID, PV name, CSI volume handle and reclaim policy. Verify the actual Azure disk SKU is Premium_ZRS. Keep these identifiers with the recovery plan. In a second terminal, query `curl -fsS http://127.0.0.1:7474/partitions` and `curl -fsS http://127.0.0.1:7474/stats` while forwarding the service.
 
-   ```sh
-   kubectl -n tasks port-forward service/spooltail 7474:7474
-   ```
+    ```sh
+    kubectl -n tasks port-forward service/spooltail 7474:7474
+    ```
 
 The chart uses an internal ClusterIP with unauthenticated HTTP and plaintext gRPC. Restrict access to trusted clients and use an authenticated, encrypted gateway where needed. The dashboard is off by default. Add `--set dashboard.enabled=true` to the Helm command to set `SPOOLTAIL_DASHBOARD=1` and serve `/dashboard/` on the same HTTP listener. Anyone with HTTP reachability can reach it. Enable only with appropriate operator access controls.
 
@@ -58,7 +58,7 @@ Keep this setting on subsequent upgrades. It does not change the underlying PV p
 2. Restore into a **new**, exclusive PVC using `spooltail-premium-zrs`. Use a consistent snapshot restore or an offline copy with a single maintenance pod. Account for `WaitForFirstConsumer`. Preserve directory structure and write access for UID/GID 10001. Remove the maintenance pod and wait for unmount before starting the broker.
 3. With the old release stopped, install an isolated release using the profile and `--set-string persistence.existingClaim=<restored-claim>`. Match the original broker version and settings for the restore drill. Compare recorded events and checkpoints and test an append, claim, settlement and replay before redirecting clients. Keep the source offline for rollback. After new writes, reconcile divergence before any rollback.
 
-Replication also copies accidental deletions and corruption. Monitor free space and backup age, and test restores. PVC retention is independent of [topic retention](../README.md#configure-audit-input-retention), which can expire history while the disk is healthy.
+Replication also copies accidental deletions and corruption. Monitor free space and backup age, and test restores. PVC retention is independent of [topic retention](storage.md#configure-audit-input-retention), which can expire history while the disk is healthy.
 
 ## Recovery drill and incident response
 

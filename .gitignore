@@ -4,3 +4,4 @@
 /python/.venv/
 /python/dist/
 __pycache__/
+/site/
