@@ -1,4 +1,5 @@
 site_name: Relayna Spooltail
+site_url: https://relayna.github.io/relayna-spooltail/
 site_description: Run the single-node broker, deliver work and replay task events.
 repo_name: Relayna/relayna-spooltail
 repo_url: https://github.com/Relayna/relayna-spooltail
