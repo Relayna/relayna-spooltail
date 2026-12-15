@@ -396,6 +396,66 @@ fn delayed_retry_has_no_active_completion_lease() -> Result<()> {
 }
 
 #[test]
+fn deferrals_survive_restart_and_are_scoped_to_a_group_and_redrive() -> Result<()> {
+    for mode in ["shared", "partitioned"] {
+        let dir = tempdir()?;
+        let mut store = Store::open_mode(dir.path(), Some(mode))?;
+        let offset = store.append("work", record("queued"))?;
+        let first = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((first.generation, first.deferrals), (1, 0));
+        store.settle("work", "workers", offset, first.generation, "defer", 1)?;
+        drop(store);
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let mut store = Store::open(dir.path())?;
+        let other = store.claim("work", "other", 60_000, None)?.unwrap();
+        assert_eq!((other.generation, other.deferrals), (1, 0));
+        let next = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((next.generation, next.deferrals), (3, 1));
+        for (action, delay) in [("ack", 0), ("renew", 1000), ("defer", 1)] {
+            let err = store
+                .settle("work", "workers", offset, first.generation, action, delay)
+                .unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<Problem>(),
+                Some(Problem::StaleLease(_))
+            ));
+        }
+        store.settle("work", "workers", offset, next.generation, "retry", 0)?;
+        let retry = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((retry.generation, retry.deferrals), (5, 1));
+        store.settle(
+            "work",
+            "workers",
+            offset,
+            retry.generation,
+            "dead-letter",
+            0,
+        )?;
+        store.redrive_dead_letter("work", "workers", offset, retry.generation)?;
+        let redriven = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((redriven.generation, redriven.deferrals), (6, 0));
+        store.settle(
+            "work",
+            "workers",
+            offset,
+            redriven.generation,
+            "defer",
+            3_600_000,
+        )?;
+        let stats = store.work_stats("work", "workers", None, None)?;
+        assert_eq!((stats.delayed, stats.leased, stats.ready), (1, 0, 0));
+        assert_eq!((stats.retries_total, stats.retries_per_minute), (1, 1));
+        assert_eq!(stats.expired_lease_redeliveries_total, 0);
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert!(store.claim("work", "workers", 60_000, None)?.is_none());
+        assert_eq!(store.work_stats("work", "workers", None, None)?.delayed, 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn torn_completion_preserves_the_lease_and_publishes_nothing() -> Result<()> {
     let dir = tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -939,7 +999,8 @@ fn opens_legacy_index_without_rewriting_offsets_or_progress() -> Result<()> {
          CREATE TABLE leases (topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
             visible_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(topic,name,offset));
          INSERT INTO cursors VALUES('work','audit',41);
-         INSERT INTO leases VALUES('work','workers',41,3,9223372036854775807,'pending');",
+         INSERT INTO leases VALUES('work','workers',41,3,9223372036854775807,'pending');
+         INSERT INTO leases VALUES('work','other',41,2,0,'retry');",
     )?;
     db.execute(
         "INSERT INTO records VALUES(41,'work','T7','queued',0,0,?)",
@@ -951,6 +1012,9 @@ fn opens_legacy_index_without_rewriting_offsets_or_progress() -> Result<()> {
     assert_eq!(store.recovered_frames, 0);
     assert_eq!(store.read(41)?.event, event);
     assert!(store.group_next("work", "audit", None)?.is_none());
+    let migrated = store.claim("work", "other", 60_000, None)?.unwrap();
+    assert_eq!((migrated.generation, migrated.deferrals), (3, 0));
+    store.settle("work", "other", 41, migrated.generation, "defer", 1000)?;
     store.ensure_partition(1)?;
     store.move_task("T7", 0, 1)?;
     let lease = WorkLease {

@@ -22,6 +22,7 @@ from relayna_spooltail import (
     DeadLetter,
     DeadLetterSummary,
     FeedbackPendingError,
+    Lease,
     Record,
     ReplayBatch,
     SettlementAction,
@@ -717,6 +718,32 @@ async def archive_timeline(directory):
             assert await audit_pages(AuditTimeline(client, store), limit=64) == fresh
 
 
+async def defer_twice(client, lease):
+    topic, group, record = lease.topic, lease.group, lease.record
+    assert lease.deferrals == 0 and SettlementAction.DEFER == 5
+    assert Lease(topic, group, record, 1, 0).deferrals == 0
+    error = await expect_error(
+        grpc.aio.AioRpcError, client.settle(lease, SettlementAction.DEFER)
+    )
+    assert error.code() == grpc.StatusCode.INVALID_ARGUMENT
+    clock = asyncio.get_running_loop().time
+    for count in (1, 2):
+        # A parked worker must notice the new deadline before the old lease expires.
+        waiting = asyncio.create_task(client.claim(topic, group, wait_ms=2000))
+        await asyncio.sleep(0.05)
+        begin = clock()
+        await client.settle(lease, SettlementAction.DEFER, delay_ms=100)
+        await expect_error(StaleLeaseError, client.settle(lease, SettlementAction.ACK))
+        lease = await waiting
+        assert clock() - begin >= 0.095
+        assert lease and lease.record == record and lease.deferrals == count
+        assert (lease.generation - 1) // 2 - lease.deferrals == 0
+    stats = await client.work_stats(topic, group)
+    assert stats.retries_total == stats.retries_per_minute == 0
+    assert stats.expired_lease_redeliveries_total == 0
+    return lease
+
+
 async def dead_letter_operations(directory):
     cert, key = identity(directory)
     config = env(directory, cert, key)
@@ -739,6 +766,7 @@ async def dead_letter_operations(directory):
             0, offset, 1, False
         )
         assert await client.get_dead_letter(topic, group, offset) is None
+        lease = await defer_twice(client, lease)
         reason = "Missing target language"
         await client.settle(lease, SettlementAction.DEAD_LETTER, reason=reason)
         assert await client.list_dead_letters(topic, group, limit=1) == [
@@ -762,7 +790,7 @@ async def dead_letter_operations(directory):
         assert await client.list_dead_letters(topic, group) == []
         redriven = await client.claim(topic, group)
         assert redriven is not None and redriven.generation > lease.generation
-        assert redriven.record == lease.record
+        assert redriven.record == lease.record and redriven.deferrals == 0
         await client.settle(redriven, SettlementAction.ACK)
         assert await client.claim(topic, group) is None
 
@@ -886,6 +914,15 @@ async def blocking_claims(directory):
         assert held and await client.claim("gamma", "workers") is None
         after_expiry = await client.claim("gamma", "workers", wait_ms=1000)
         assert after_expiry and after_expiry.record.event["task_id"] == "next"
+
+        # Voluntary deferral also releases the service slot across topics.
+        assert await client.claim("alpha", "workers") is None
+        await client.settle(after_expiry, SettlementAction.DEFER, delay_ms=30_000)
+        terminal = {"task_id": "next", "event_id": "done", "status": "completed"}
+        await expect_error(StaleLeaseError, client.complete(after_expiry, "status", terminal))
+        reclaimed = await client.claim("alpha", "workers")
+        assert reclaimed and reclaimed.deferrals == 0
+        await client.settle(reclaimed, SettlementAction.ACK)
 
 
 async def feedback_finalization(directory):

@@ -506,7 +506,7 @@ mod tests {
             work_fixture(dir.path())?;
             let mut store = Store::open_mode(dir.path(), Some(mode))?;
             store.db.execute_batch(
-                "INSERT INTO leases
+                "INSERT INTO leases(topic,name,offset,generation,visible_at,state)
                  SELECT topic,'workers',offset,1,0,'done' FROM records;
                  UPDATE leases SET state='pending' WHERE offset=1;
                  UPDATE leases SET state='retry',visible_at=9223372036854775807 WHERE offset=2;

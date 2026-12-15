@@ -66,6 +66,23 @@ broker that predates `WaitClaim` returns gRPC `UNIMPLEMENTED`.
 
 For catch-up, use `next_batch(topic, group, limit=32)`. Process the returned `batch.records` in order, then call `await client.commit_batch(batch)`. Pass `count=n` to checkpoint only the first `n` records after their effects are durable. A page with no records needs no commit. The broker persists the cursor, so reconnecting with the same topic, group, and partition resumes from the last commit.
 
+## Wait for user input
+
+Save the task's progress before releasing the lease. With a broker that supports
+`DEFER`, a worker can return to the claim loop while a user decides what to do.
+
+```python
+await client.settle(lease, SettlementAction.DEFER, delay_ms=500)
+```
+
+Use a delay of 1 to 3,600,000 milliseconds. The old lease immediately becomes
+stale. Any worker in the group can reclaim the record once the delay expires.
+Each deferral and subsequent claim advance the generation by two in total,
+just like a retry. For a generation-based retry budget, use
+`(lease.generation - 1) // 2 - lease.deferrals`. The count defaults to zero
+and survives restart. Dead-letter redrive resets the count and preserves
+generation fencing.
+
 ## Use broker-managed stream assignments
 
 Join with `await client.join_stream_group(topic, group, member_id, lease_ms=30_000)`. Use a unique member ID for each consumer instance. Renew it with `await client.heartbeat_stream_group(topic, group, member.member_epoch)` and use the returned `assignments` as the current set of partitions to process. Heartbeat independently of record processing so a slow handler can keep its lease.

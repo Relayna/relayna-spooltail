@@ -14,13 +14,13 @@ Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below a
 | `GET /ws` | WebSocket upgrade. Send `subscribe` or `unsubscribe` for up to 32 task subscriptions per socket. Send `send_control` to record durable feedback for a task. |
 | `GET /topics/{topic}/streams/{group}/next` | Read one record after this group’s durable checkpoint. Returns JSON `null` when caught up. |
 | `POST /topics/{topic}/streams/{group}/commit` | Send `{"offset":42}` after processing. Advances through consecutive records of this topic. |
-| `POST /topics/{topic}/work/{group}/claim` | Send `{"lease_ms":30000}`. Returns `{record,generation,lease_until_ms}` or JSON `null`. |
+| `POST /topics/{topic}/work/{group}/claim` | Send `{"lease_ms":30000}`. Returns `{record,generation,lease_until_ms,deferrals}` with an optional nonzero `partition`, or JSON `null`. |
 | `GET /topics/{topic}/work/{group}/stats` | Inspect queue depth, oldest ready age, expired leases, and retry rates. Optionally filter by `partition` and `owner_service`. |
 | `GET /topics/{topic}/streams/{group}/lag` | Count retained records behind a group checkpoint. Pass `partition` for a partition-scoped group. |
 | `POST /topics/{topic}/streams/{group}/members` | Join a managed stream group with `member_id` and `lease_ms`. Returns the member epoch, deadline, and assigned partitions. |
 | `POST /topics/{topic}/streams/{group}/members/{member_epoch}/heartbeat` | Renew membership and return the current partition assignments. |
 | `DELETE /topics/{topic}/streams/{group}/members/{member_epoch}` | Leave the group and redistribute the member's partitions. |
-| `POST /topics/{topic}/work/{group}/settle` | Send the claimed `offset`, `generation`, and an `action` of `ack`, `renew`, `retry`, or `dead-letter`. Set `delay_ms` for renewal or delayed retry. Only `dead-letter` accepts an optional nonblank `reason` of up to 1,024 UTF-8 bytes. Stale settlements return HTTP 409. |
+| `POST /topics/{topic}/work/{group}/settle` | Send the claimed `offset`, `generation`, and an `action` of `ack`, `renew`, `retry`, [`defer`](workers.md#wait-for-user-input), or `dead-letter`. Set `delay_ms` to 1–3,600,000 for renewal or deferral. Retry also accepts zero, the default. Only `dead-letter` accepts an optional nonblank `reason` of up to 1,024 UTF-8 bytes. Stale settlements return HTTP 409. |
 | `GET /topics/{topic}/work/{group}/dead-letters` | List summaries for the group's dead-lettered work. Use optional `after` and `limit` query parameters. |
 | `GET /topics/{topic}/work/{group}/dead-letters/{offset}` | Read the original record and dead-letter generation. Returns HTTP 404 if the entry is absent. |
 | `POST /topics/{topic}/work/{group}/dead-letters/{offset}/redrive` | Send `{"generation":3}` for the dead-letter generation to requeue. Returns `{"ok":true}` after durable acceptance. |
@@ -38,7 +38,7 @@ The optional [dashboard API](design.md#operator-data) is available only with `SP
 
 Long-running workers can pass `wait_ms` (0–30,000) in the HTTP claim body or
 use the gRPC `WaitClaim` RPC. An empty claim sleeps until work changes, a
-lease or retry becomes eligible, or the wait expires. Timeouts return the
+lease expires, delayed work becomes eligible, or the wait expires. Timeouts return the
 normal empty claim. Partition selection, quotas, and generation fencing apply
 on every acquisition. Omitting the wait keeps one-shot HTTP and gRPC claims
 immediate.

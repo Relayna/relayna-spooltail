@@ -50,6 +50,12 @@ next claim None
 
 Both attempts point to the same record. The first worker lost authority when its lease expired. The second acknowledgement removes the job from this group’s ready work without publishing a status. In an application, stop the stale attempt and reconcile any external effects. Use a lease long enough for processing and settlement. Stop the demo broker with Ctrl+C when finished.
 
+## Wait for user input
+
+When a task needs an answer, save enough progress for another worker to resume it. Then send a settlement such as `{"offset":42,"generation":3,"action":"defer","delay_ms":500}` to `POST /topics/inference.tasks/work/workers/settle`. Use a delay of 1 to 3,600,000 milliseconds. The worker immediately releases its lease and service quota slot. Stop processing that attempt.
+
+The record counts as delayed until the deadline. A feedback event does not shorten the delay. When the record becomes eligible, any worker in the same group can claim it and check for an answer. Deferring and reclaiming advance the generation once each, just like retrying and reclaiming. Only explicit retries increment retry metrics. Each claim reports `deferrals` for that record and work group, initially zero. The count survives restarts and resets on dead-letter redrive. Redrive keeps generations monotonic so old workers remain fenced.
+
 ## Complete a claimed task
 
 Suppose a worker claims task `T7` from `inference.tasks` in group `workers` and receives work offset `42` and generation `3`. To finish it, send one request to `POST /topics/inference.tasks/work/workers/complete`.
