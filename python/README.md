@@ -77,6 +77,9 @@ await client.settle(lease, SettlementAction.DEFER, delay_ms=500)
 
 Use a delay of 1 to 3,600,000 milliseconds. The old lease immediately becomes
 stale. Any worker in the group can reclaim the record once the delay expires.
+If the broker sets `SPOOLTAIL_WAKE_DEFERRED=1`, a new record on
+`<service>.feedback` or `<service>.cancel` for the same task since the claim
+can end a deferral on `<service>.tasks` early. Check for controls on every claim.
 Each deferral and subsequent claim advance the generation by two in total,
 just like a retry. For a generation-based retry budget, use
 `(lease.generation - 1) // 2 - lease.deferrals`. The count defaults to zero

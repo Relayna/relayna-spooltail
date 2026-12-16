@@ -54,7 +54,15 @@ Both attempts point to the same record. The first worker lost authority when its
 
 When a task needs an answer, save enough progress for another worker to resume it. Then send a settlement such as `{"offset":42,"generation":3,"action":"defer","delay_ms":500}` to `POST /topics/inference.tasks/work/workers/settle`. Use a delay of 1 to 3,600,000 milliseconds. The worker immediately releases its lease and service quota slot. Stop processing that attempt.
 
-The record counts as delayed until the deadline. A feedback event does not shorten the delay. When the record becomes eligible, any worker in the same group can claim it and check for an answer. Deferring and reclaiming advance the generation once each, just like retrying and reclaiming. Only explicit retries increment retry metrics. Each claim reports `deferrals` for that record and work group, initially zero. The count survives restarts and resets on dead-letter redrive. Redrive keeps generations monotonic so old workers remain fenced.
+By default, the record stays delayed until the deadline. Once eligible, any worker in the same group can claim it and check for an answer. Deferring and reclaiming advance the generation once each, just like retrying and reclaiming. Only explicit retries increment retry metrics. Each claim reports `deferrals` for that record and work group, initially zero. The count survives restarts and resets on dead-letter redrive. Redrive keeps generations monotonic so old workers remain fenced.
+
+### Wake on feedback or cancellation
+
+Set `SPOOLTAIL_WAKE_DEFERRED=1` on the broker before workers claim tasks. This applies to every nonempty service prefix. For example, a new record for `T7` on `inference.feedback` or `inference.cancel` makes deferred `T7` work on `inference.tasks` eligible in each group that deferred it. Topic names and task IDs must match exactly. Any producer with write access to those topics can trigger a wake, so restrict access to trusted producers.
+
+Use a blocking claim with `wait_ms` to pick up work promptly. The delay remains a fallback when no input arrives. A control committed during the claim also makes a subsequent deferral immediately eligible, even if the worker already processed it. On every claim, read cancellation and resume feedback from the last applied event ID. Replaying an existing receipt cannot trigger another wake.
+
+Waking leaves active leases and explicit retry delays intact. Normal partition and quota checks still apply. Custom topic layouts and leases claimed before opt-in keep their timers. Leave the setting unset or use `0` for timer-only operation.
 
 ## Complete a claimed task
 

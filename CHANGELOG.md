@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Add [voluntary deferral](docs/workers.md#wait-for-user-input) over HTTP, gRPC and Python. Claims report the record's durable `deferrals` count for the work group. Deferred work releases lease capacity without increasing retry metrics.
-- Back up the entire offline volume before upgrading. The broker adds a `deferrals` column to existing lease tables with a default of zero. Older brokers use positional lease inserts and cannot claim work on the upgraded volume.
+- Optionally [wake deferred work on feedback or cancellation](docs/workers.md#wake-on-feedback-or-cancellation) with `SPOOLTAIL_WAKE_DEFERRED=1`. The default remains timer-only.
+- Back up the entire offline volume before upgrading. The broker adds a `deferrals` column with a default of zero and a nullable `wake_after` offset to existing lease tables. Older brokers use positional lease inserts and cannot claim work on the upgraded volume.
 
 ## 0.0.9 - 2026-12-12
 

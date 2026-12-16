@@ -92,7 +92,7 @@ impl WorkLease {
         let changed = tx.execute(
             "INSERT INTO leases(topic,name,offset,generation,visible_at,state)
              VALUES(?,?,?,?,0,'done') ON CONFLICT(topic,name,offset) DO UPDATE
-             SET state='done',visible_at=0
+             SET state='done',visible_at=0,wake_after=NULL
              WHERE leases.generation=excluded.generation AND leases.state='pending'",
             params![self.topic, self.group, self.offset, self.generation],
         )?;
@@ -625,13 +625,15 @@ impl Store {
             .then(|| record_owner(&tx, offset))
             .transpose()?;
         let record = self.read(offset)?;
+        let wake_after = self.work.wake_boundary(&tx, topic)?;
         let until = now()? + lease_ms;
         let deferrals: i64 = tx.query_row(
-            "INSERT INTO leases(topic,name,offset,generation,visible_at,state)
-             VALUES(?,?,?,?,?,'pending') ON CONFLICT(topic,name,offset) DO UPDATE
-             SET generation=excluded.generation,visible_at=excluded.visible_at,state='pending'
+            "INSERT INTO leases(topic,name,offset,generation,visible_at,state,wake_after)
+             VALUES(?,?,?,?,?,'pending',?) ON CONFLICT(topic,name,offset) DO UPDATE
+             SET generation=excluded.generation,visible_at=excluded.visible_at,state='pending',
+                 wake_after=excluded.wake_after
              RETURNING deferrals",
-            params![topic, group, offset, generation, until],
+            params![topic, group, offset, generation, until, wake_after],
             |row| row.get(0),
         )?;
         let deferrals = u64::try_from(deferrals)?;
@@ -709,16 +711,21 @@ impl Store {
         let now = now()?;
         // Retry and defer fence the current generation immediately. Only a voluntary
         // deferral is discounted from the worker's generation-based retry budget.
+        let watch = action == "defer" && self.work.watches_controls(topic);
         let tx = self.db.transaction()?;
         let changed = tx.execute(
-            "UPDATE leases SET state=?,visible_at=?,generation=generation+?,deferrals=deferrals+?
+            "UPDATE leases SET state=?,visible_at=?,generation=generation+?,deferrals=deferrals+?,
+                 wake_after=CASE WHEN ? THEN wake_after END
              WHERE topic=? AND name=? AND offset=? AND generation=? AND visible_at>? AND state='pending'
                AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=?)",
             params![target, now + delay_ms, target == "retry", action == "defer",
-                    topic, group, offset, generation, now, offset],
+                    watch || action == "renew", topic, group, offset, generation, now, offset],
         )?;
         if changed == 0 {
             return Err(Problem::StaleLease("lease expired, settled or superseded").into());
+        }
+        if watch {
+            crate::work::catch_up_deferred(&tx, Some((topic, group, offset)))?;
         }
         if let Some(text) = reason {
             tx.execute("INSERT INTO dead_letter_reasons(offset,name,generation,reason) VALUES(?,?,?,?)
