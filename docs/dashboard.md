@@ -14,6 +14,19 @@ The dashboard is off by default. The HTML, styles, JavaScript and icons ship in 
 
 **Keep the listener on a trusted network.** Operators can read event payloads and requeue dead letters. The broker has no built-in authentication. If you use a gateway, restrict both the dashboard and the underlying HTTP routes. A read-only operator needs the dashboard pages and APIs, plus GET access to work statistics and dead-letter detail. Grant POST access to the [redrive route](workers.md#inspect-and-redrive-dead-letters) only to operators who should requeue work.
 
+## Filter a dashboard tab
+
+Use the search field and selector for a quick filter. Open **Filters** for more options, then choose **Apply** or **Search**. All conditions must match. Remove one chip or choose **Clear all** to start over. Applied conditions appear in the URL and survive refreshes. They can contain sensitive identifiers, so review them before sharing a link.
+
+| Tab | Available filters |
+| --- | --- |
+| Queues | Topic or group text, exact topic and group, delivery state and inclusive message count range. The percentage denominator covers all matching queues. Storage is broker-wide. |
+| Task explorer | Exact task ID, partial task or event ID, event status including custom values, topic, partition and inclusive offset range. Status belongs to each event. An exact task ID opens its timeline. |
+| Dead letters | Search reason, task, event, topic or group. Filter by presence of a reason, topic, group, partition and inclusive offset range. |
+| Consumers | Search topic, group or member. Filter stream assignments by topic, group, partition, assignment state, progress and minimum lag. A topic also scopes the chart. Other conditions leave retained message counts unchanged. |
+
+Filters run before pagination. A new query starts on page one. Task explorer uses an on-disk status index to find matching offsets before reading the events. When the dashboard starts on an existing volume, the broker indexes previously unindexed hot events in batches before accepting connections. This can lengthen the first startup. New events are searchable immediately. Later restarts only need to catch up on events written with the dashboard off or recovered from the journal, plus any unfinished partitioned batch (up to 1,023 events). The index stores a fingerprint of each status and verifies matches against the original event.
+
 ## Investigate a stuck task
 
 1. In **Queues**, locate the work topic and group. Check the oldest ready age and the counts for ready, leased, delayed and dead-lettered work. Queue depth includes the first three counts. A ready task may still wait for service quota. Click a topic for expired leases and retry totals. **Inspect queue** also accepts an explicit topic and work group before that group has any leases or waiting claims.
@@ -22,26 +35,29 @@ The dashboard is off by default. The HTML, styles, JavaScript and icons ship in 
 4. Once the underlying issue is resolved, select **Redrive…** and **Confirm redrive**. A worker can immediately claim the record at its original offset. The browser sends the inspected generation. If the result is ambiguous, check the queue or retry that generation. A changed generation requires a fresh inspection. A successful receipt means that generation was requeued, even if another worker has already picked it up.
 5. If downstream processing is behind, open **Consumers**. Compare each stream group's checkpoint, latest retained offset, lag and partition owner. Lag counts retained records beyond the checkpoint. A retention gap means the group lost access to some unprocessed records. Check the consumer’s recovery policy before changing its progress. Managed groups show active member assignments and lease expiries. Manual readers maintain their own assignments.
 
+## Monitor queues in a terminal
+
+Build the [native CLI](cli.md#get-started). Monitor all discoverable queues or select exact topic and work group pairs.
+
+```sh
+spooltailctl monitor --once
+spooltailctl monitor --queue jobs workers
+spooltailctl monitor --broker http://127.0.0.1:22473 --queue jobs workers --queue mail senders --interval 1
+```
+
+The default broker is `http://127.0.0.1:7474`. Monitoring refreshes every two seconds until Ctrl+C. Without the dashboard, automatic discovery covers explicitly registered queues on the updated broker. With the dashboard enabled, it includes groups with leases or waiting workers. Explicit pairs work in both modes and on older brokers.
+
+**Depth** includes ready, leased and delayed deliveries. **Dead** counts dead letters separately. **Retry/m** counts retries in the last minute. **Oldest** shows the age of the oldest ready delivery, with a dash when no age is available. Free disk is measured before the configured reserve. The monitor never opens the broker data directory, receives payloads or claims work.
+
 ## Inspect from a terminal
 
-The [task inspector](https://github.com/Relayna/relayna-spooltail/blob/main/tools/inspect_task.py) uses Python 3.11 or newer. After the [local walkthrough](quickstart.md#publish-claim-and-commit-a-prefix), run this from the repository root while the dashboard is enabled. For other tasks, substitute the broker address, task ID, topics and group.
+With the dashboard enabled, use the CLI to read cross-topic events and lease transitions for an exact task ID.
 
 ```sh
-python3 tools/inspect_task.py T7 --broker http://127.0.0.1:22473 \
-  --work-topic jobs --group workers --status-topic status
+spooltailctl --broker http://127.0.0.1:22473 task inspect T7
 ```
 
-The command reads the queue summary and walks the retained event pages for this ID. It prints events and lease transitions in reverse order with UTC timestamps. It makes only GET requests. The broker returns full events, but the command omits raw payloads and hides failure reasons unless you pass `--show-reasons`. Use a trusted terminal for sensitive identifiers or reasons.
-
-For the [HTTP worker example](https://github.com/Relayna/relayna-spooltail/blob/main/examples/worker.py), set `task` to the printed task ID and use the matching broker address.
-
-```sh
-task=YOUR_PRINTED_TASK_ID
-python3 tools/inspect_task.py "$task" --broker http://127.0.0.1:22473 \
-  --work-topic "demo.tasks.$task" --group workers --status-topic demo.status
-```
-
-Omit `--status-topic` to include statuses across topics. Use `--broker` to override the default `http://127.0.0.1:7474`. Exit code 0 means at least one matching retained event, 1 means no match and 2 indicates invalid arguments or a request failure.
+The human summary omits raw payloads and reasons. Use `--json` for complete data in a trusted environment. Without the dashboard, use `spooltailctl task show status T7` or `spooltailctl task history status T7` on a specific topic.
 
 ## Read the overview
 
@@ -51,6 +67,11 @@ Follow the [publish and claim example](quickstart.md#publish-claim-and-commit-a-
 
 *Spooltail 0.0.9 at `4abd9ac`, captured during the local T7 walkthrough. The brief traffic spike moves out of view after a minute. Disk space and latency reflect this machine and run.*
 
+- **Storage utilization** on Overview and Queues measures the share of usable volume space already occupied or reserved for in-flight writes. Usable space is the volume size minus the configured [disk reserve](storage.md#limit-disk-pressure). At 100%, no space remains above reservations for new messages. Other files on the volume contribute to usage. If the reserve leaves no usable volume, the dashboard shows no percentage. **Free disk before reserve** shows the filesystem’s free bytes before broker reservations.
+- **Queue distribution** shows each queue’s count and share of all outstanding deliveries on a 0–100% scale. Overview includes all known queues. Select **View queues** for the breakdown by state. The Queues chart shows the same rows as the table and uses the total across all pages. A full tube means one queue holds all outstanding deliveries. There is no fixed message limit. When all queues are empty, a dash replaces the percentage. The ripple stops when you pause refresh or enable reduced motion.
+- Each queue represents a topic and work group. Counts include ready, leased and delayed deliveries. A message counts once for each group that still needs to process it. A group appears after its first lease or while a claim is waiting. Completed work and dead letters are excluded.
+- **Partition distribution** in Consumers counts retained stream records, including records already read or committed. Choose a **Topic** to see each partition’s count and share of that topic’s retained messages, or choose **All topics** for the broker-wide distribution. The filter includes topics without subscribers and stays selected across refreshes and assignment pages. It leaves the assignments table unchanged. Each tube uses a 0–100% scale. A dash means there are no retained messages to divide among partitions. Only the ripple moves, and it stops when you pause refresh or enable reduced motion. Consumer groups, offsets and lag do not determine these counts.
+- **Message placement** is exclusive. Each message, identified by topic, task ID and event ID, has one original journal partition. [Moving a task](partitions.md#add-partitions-and-move-tasks) can spread its history across partitions without copying a message. Spooltail does not measure matching payloads published under different identities.
 - **Publish and claim rates** average successful operations over up to 60 completed one-second intervals. Idle intervals count toward the elapsed window. Mean latency weights each interval by its operation count. Claim timing measures successful acquisition and excludes time parked waiting for work. The broker measures these times internally. Network and client overhead are separate.
 - **Traffic** switches between rate and mean latency. A missing latency sample means there were no measured operations in that interval. **View data** opens the underlying measurements as a table. Process counters and traffic history restart with the broker.
 - **Active leases** counts outstanding, unexpired claims. The waiting count measures blocked claim requests. One worker may hold several leases or issue several requests. The broker does not track unique worker IDs.
@@ -58,7 +79,7 @@ Follow the [publish and claim example](quickstart.md#publish-claim-and-commit-a-
 
 ## Refresh and history limits
 
-The current view refreshes every five seconds while visible. Select **Live** to pause, **Paused** to resume or the refresh button to reload once. Dialogs show the requested snapshot. A failed update leaves the last successful page visible with a warning. For a changing list, return to the first page to see new entries. The browser uses the broker's pagination cursors.
+The current view polls every five seconds while visible. On Overview and Queues, choose a shared refresh interval of 1, 5 or 15 seconds. The timer starts when the previous request finishes. Faster polling increases the work the broker does to measure queue depths. Select **Live** to pause, **Paused** to resume or the refresh button to reload once. Dialogs show the requested snapshot. A failed update leaves the last successful page visible with a warning. For a changing list, return to the first page to see new entries. The browser uses the broker's pagination cursors.
 
 Task explorer reads retained events from the hot history window. Enabling the dashboard also records up to 32 recent lease transitions per work offset. Events from earlier volumes can lack acceptance timestamps. A lease from a period when history collection was off can show only its current state with an unknown time. The lease timeline is a troubleshooting aid. Use [audit history](storage.md#configure-audit-input-retention) for archived inputs.
 
@@ -66,10 +87,15 @@ The browser rejects unsafe integer offsets or generations for redrive. For topic
 
 ## Developer checks
 
-Run the dependency-free client tests with Node.js 20 or newer.
+The web UI uses Svelte 5, [shadcn-svelte](https://www.shadcn-svelte.com/docs) and Tailwind CSS 4. The broker embeds the assets directly. Building and running it from a checkout requires no JavaScript toolchain.
+
+The dashboard and chart labels use Relayna Gateway’s Manrope 4.505 variable font. The broker serves the font and its SIL Open Font License (`/dashboard/fonts/Manrope-OFL.txt`) locally.
+
+Use Bun 1.4.5 to edit the dashboard. Pages and charts live in `dashboard/`, and the shared shadcn-svelte components live in `dashboard/ui/`. Edit Relayna theme colors, responsive layouts and water animation in `dashboard/dashboard.css`. The SVG symbols live in `src/dashboard/index.html`. From the repository root, run the following commands before rebuilding the broker.
 
 ```sh
-node --test --experimental-test-coverage tests/dashboard.test.js
+(cd dashboard && bun install --frozen-lockfile --ignore-scripts && bun run build && bun run test)
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The tests exercise view logic and API requests with local fixtures. Verify visual layout and keyboard access against a running broker when changing the templates. The bundled icons are from Lucide v0.468.0. Its ISC license is included in [index.html](https://github.com/Relayna/relayna-spooltail/blob/main/src/dashboard/index.html).
+Keep the generated `src/dashboard/app.js` and `src/dashboard/style.css` with their source changes. CI rebuilds both files and checks for differences. The tests exercise the compiled app in jsdom with local fixtures. Verify visual layout and keyboard access against a running broker when changing the templates. The bundled icons are from Lucide v0.468.0. Its ISC license is included in [index.html](https://github.com/Relayna/relayna-spooltail/blob/main/src/dashboard/index.html).

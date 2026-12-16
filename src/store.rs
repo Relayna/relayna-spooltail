@@ -274,6 +274,9 @@ CREATE TABLE IF NOT EXISTS stream_assignments (
 CREATE INDEX IF NOT EXISTS stream_assignments_by_member ON stream_assignments(topic,name,member_epoch,partition);
 CREATE TABLE IF NOT EXISTS leases(topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
     visible_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(topic,name,offset));
+CREATE TABLE IF NOT EXISTS registered_queues (
+    topic TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(topic,name)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dead_leases ON leases(topic,name,offset) WHERE state='dead';
 CREATE INDEX IF NOT EXISTS claim_lease_deadlines ON leases(topic,name,visible_at) WHERE state IN ('retry','pending');
 CREATE TABLE IF NOT EXISTS work_service_turns (
@@ -959,6 +962,9 @@ impl Store {
             };
             let tx = db.transaction()?;
             let offset = index(&tx, frame, partition, address)?;
+            if self.activity.is_some() {
+                crate::operations::index_status(&tx, self.split.is_some(), offset, &frame.event)?;
+            }
             tx.commit()?;
             Ok(Position { partition, offset })
         });

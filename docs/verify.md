@@ -15,7 +15,7 @@ Check for a successful build without broken links. Open `http://127.0.0.1:22475/
 
 ## Broker and clients
 
-Install Rust with rustfmt and Clippy, a C toolchain, uv, Node.js 20+, Python 3.11+, OpenSSL and Helm. Allow uv to install the requested Python versions.
+Install Rust with rustfmt and Clippy, a C toolchain, uv, Bun 1.4.5, Node.js 24+, Python 3.11+, OpenSSL and Helm. Allow uv to install the requested Python versions.
 
 The [GitHub Actions workflow](https://github.com/Relayna/relayna-spooltail/blob/main/.github/workflows/ci.yml) runs broker and SDK checks on Ubuntu for every pull request and push to `main`. It uses Rust 1.95.0 and uv 0.13.9. The commands below include a local test equivalent of the Rust coverage run and the chart tests from the broker workflow.
 
@@ -24,14 +24,18 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 cargo build --release --locked
+cargo fmt --manifest-path cli/Cargo.toml --check
+cargo clippy --manifest-path cli/Cargo.toml --locked --all-targets -- -D warnings
+SPOOLTAIL_TEST_BROKER="$PWD/target/release/spooltail" cargo test --manifest-path cli/Cargo.toml --locked -- --include-ignored
 uv run --project python --locked python python/generate_wire.py
 git status --short --untracked-files=all -- python/src/relayna_spooltail/_wire
 uv build --project python
 uv run --python 3.11 --script tests/acceptance.py --events 800000
 SPOOLTAIL_INDEX_MODE=partitioned uv run --python 3.11 --script tests/acceptance.py --events 1000
 uv run --python 3.13 --script tests/grpc_acceptance.py
+(cd dashboard && bun install --frozen-lockfile --ignore-scripts && bun run build && bun run test)
 node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs
-python3 -m unittest discover -s tests -p 'test_inspect_task.py'
+python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/operator_acceptance.py
 uv run --python 3.11 --script tests/helm_deployment.py
 uv run --project python --locked --no-editable python tests/replay_sdk_acceptance.py

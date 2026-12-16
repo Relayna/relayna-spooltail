@@ -5,3 +5,7 @@
 /python/dist/
 __pycache__/
 /site/
+
+/dashboard/node_modules/
+
+/cli/target/

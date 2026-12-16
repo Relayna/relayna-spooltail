@@ -54,17 +54,26 @@ def check(mode):
         task = "invoice/<test> + ☕"
         event = {"task_id": task, "event_id": "received"}
         timeline = API + "tasks?" + urlencode({"task_id": task})
-        with broker(data, mode, False) as (_, api):
+        with broker(data, mode, False) as (url, api):
             api(API + "overview", status=404)
             api("/dashboard/", status=404)
             offset = api("/topics/jobs/records", event)["offset"]
             lease = api(WORK + "claim", {"lease_ms": 60000})
             generation = lease["generation"]
+            snapshot = subprocess.check_output([
+                sys.executable, "tools/monitor.py", "--broker", url, "--once",
+                "--queue", "jobs", "operators",
+            ], text=True, timeout=10, env={**os.environ, "COLUMNS": "60"})
+            assert "'jobs' / 'operators'" in snapshot
+            assert "Depth 1  Ready 0  Leased 1  Delayed 0" in snapshot
+            api(API + "queues", status=404)
         with broker(data, mode, True) as (url, api):
             for path, mime, marker in [
                 ("/dashboard", "text/html", b"Spooltail"),
                 ("/dashboard/app.js", "text/javascript", b"redrive"),
                 ("/dashboard/style.css", "text/css", b"@media"),
+                ("/dashboard/fonts/Manrope-4.505.woff2", "font/woff2", b"wOF2"),
+                ("/dashboard/fonts/Manrope-OFL.txt", "text/plain", b"SIL Open Font License"),
             ]:
                 with urlopen(url + path, timeout=5) as response:
                     assert response.headers.get_content_type() == mime
@@ -74,7 +83,16 @@ def check(mode):
             api("/dashboard/index.sqlite", status=404)
             assert api(API + "overview")["active_leases"] == 1
             assert api(timeline)["items"][0]["leases"][0]["at_ms"] is None
-            assert api(API + "queues")["items"][0]["leased"] == 1
+            queues = api(API + "queues")
+            assert queues["items"][0]["leased"] == 1
+            assert queues["capacity"]["usable_bytes"] > 0
+            assert 0 <= queues["capacity"]["available_bytes"] <= queues["capacity"]["usable_bytes"]
+            assert queues["capacity"]["usable_bytes"] == api(API + "overview")["capacity"]["usable_bytes"]
+            filtered = api(API + "queues?topic=jobs&state=leased&min_depth=1&max_depth=1&q=OPER")
+            assert filtered["items"] == queues["items"] and filtered["matching_queues"] == 1
+            assert api(API + "queues?state=ready")["total_queue_depth"] == 0
+            api(API + "queues?min_depth=4&max_depth=3", status=400)
+            api(API + "queues?state=unknown", status=400)
             api(API + "queues?after=broken", status=400)
             api(API + "tasks?before=0", status=400)
             body = {"offset": offset, "generation": generation, "action": "dead-letter"}
@@ -82,6 +100,13 @@ def check(mode):
             api(WORK + "settle", {**body, "reason": "No matching customer"})
             item, = api(API + "dead-letters")["items"]
             assert item["reason"] == "No matching customer" and item["task_id"] == task
+            filtered = api(API + "dead-letters?" + urlencode({
+                "topic": "jobs", "group": "operators", "state": "reason", "q": "CUSTOMER",
+                "min_offset": offset, "max_offset": offset, "partition": 0,
+            }))
+            assert filtered["items"] == [item]
+            assert api(API + "dead-letters?state=missing")["items"] == []
+            assert api(API + "dead-letters?q=%25")["items"] == []
             inspect = [sys.executable, "tools/inspect_task.py", task, "--broker", url,
                        "--work-topic", "jobs", "--group", "operators"]
             report = subprocess.check_output(inspect, text=True)
@@ -110,14 +135,33 @@ def check(mode):
             record = api(streams + "audit/next")
             api(streams + "audit/commit", {"offset": record["offset"]})
             api(streams + "managed/members", {"member_id": "one", "lease_ms": 30000})
-            plain, managed = api(API + "consumers")["items"]
+            consumers = api(API + "consumers")
+            assert consumers["partition_counts"] == [{"partition": 0, "retained": 2}]
+            assert consumers["partition_counts_by_topic"] == {"jobs": {"0": 1}, "status": {"0": 1}}
+            plain, managed = consumers["items"]
             assert plain["partition"] is None and plain["lag"] == 0
             assert managed["member_id"] == "one" and managed["lag"] == 1
+            assigned = api(API + "consumers?topic=status&q=ONE&partition=0&state=assigned&health=behind&min_lag=1")
+            assert assigned["items"] == [managed]
+            assert assigned["partition_counts"] == consumers["partition_counts"]
+            assert api(API + "consumers?state=manual&partition=-1&health=caught-up")["items"] == [plain]
+            assert api(API + "consumers?health=gap")["items"] == []
+            for _ in range(2):
+                matches = api(timeline + "&status=completed&topic=status&q=END&partition=0")
+                assert [r["event_id"] for r in matches["items"]] == ["end"]
+                assert api(timeline + "&status=Event")["items"][0]["event_id"] == "received"
+                assert not api(timeline + "&status=running")["items"]
+            api(API + "tasks?min_offset=3&max_offset=1", status=400)
         with broker(data, mode, True) as (_, api):
+            assert not api(API + "tasks?status=absent")["items"]
+            assert [r["event_id"] for r in api(API + "tasks?status=COMPLETED")["items"]] == ["end"]
             status, work = api(timeline)["items"]
             assert status["event"]["status"] == "completed"
             assert [lease["state"] for lease in work["leases"]] == ["done", "pending", "retry", "dead"]
             assert api(API + "overview")["published_total"] == 0
+            restarted = api(API + "consumers")
+            assert restarted["partition_counts"] == consumers["partition_counts"]
+            assert restarted["partition_counts_by_topic"] == consumers["partition_counts_by_topic"]
         print(f"PASS operator API, initial opt-out, restart, leases, lag and redrive ({mode})")
 
 

@@ -37,7 +37,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'cli/Cargo.lock') }}
 
       - name: Check Rust formatting
         run: cargo fmt --all --check
@@ -62,6 +62,12 @@ jobs:
 
       - name: Build release broker
         run: cargo build --release --locked
+
+      - name: Check native CLI and disposable broker workflows
+        run: |
+          cargo fmt --manifest-path cli/Cargo.toml --check
+          cargo clippy --manifest-path cli/Cargo.toml --locked --all-targets -- -D warnings
+          SPOOLTAIL_TEST_BROKER="$PWD/target/release/spooltail" cargo test --manifest-path cli/Cargo.toml --locked -- --include-ignored
 
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -96,15 +102,19 @@ jobs:
       - name: Test dashboard views and collect JavaScript coverage
         run: |
           set -o pipefail
+          npm install --prefix "$RUNNER_TEMP/dashboard-tools" --no-audit --no-fund bun@1.4.5
+          export PATH="$RUNNER_TEMP/dashboard-tools/node_modules/.bin:$PATH"
+          (cd dashboard && bun install --frozen-lockfile --ignore-scripts && bun run build && bun run test)
+          git diff --exit-code -- src/dashboard/app.js src/dashboard/style.css
           node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs | tee coverage/dashboard.txt
-          grep -E 'app.js|watch-task.js' coverage/dashboard.txt >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'model.mjs|watch-task.js' coverage/dashboard.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check read-only task inspection and collect coverage
         env:
           COVERAGE_FILE: coverage/.inspector
         run: |
           uv run --no-project --python 3.11 --with coverage==7.18.0 bash -e <<'SH'
-          coverage run --branch --source=tools.inspect_task -m unittest discover -s tests -p 'test_inspect_task.py'
+          coverage run --branch --source=tools.inspect_task,tools.monitor -m unittest discover -s tests -p 'test_*.py'
           coverage xml -o coverage/inspector.xml
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
           SH

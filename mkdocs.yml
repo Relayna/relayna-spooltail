@@ -52,6 +52,7 @@ nav:
       - Choose a delivery model: delivery.md
       - Connect clients: clients.md
   - Use the broker:
+      - Command line: cli.md
       - HTTP API and errors: api.md
       - Worker lifecycle: workers.md
       - Partitions and consumers: partitions.md

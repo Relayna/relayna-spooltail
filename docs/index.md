@@ -6,6 +6,7 @@ Spooltail stores tasks and events on one volume. A pool of workers can share a q
 
 | Goal | Guide |
 | --- | --- |
+| Operate queues without a browser | [Native CLI and JSON output](cli.md) |
 | Run a worker and see its result | [Local walkthrough](quickstart.md) · [Python client](clients.md#python-client) |
 | Resume a browser or service | [SSE and WebSocket](clients.md#try-replay-with-curl-or-websocket) · [gRPC](clients.md#enable-grpc) · [HTTP routes and errors](api.md) |
 | Settle work or handle cancellation | [Worker lifecycle](workers.md) · [Leases and retries](delivery.md#finish-a-job) |
@@ -17,7 +18,7 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) and broker tag `broker-v0.0.9` share revision [61495f0](https://github.com/Relayna/relayna-spooltail/commit/61495f0e0555e44a2ac4499bc037c7dc6cddf52f). At the [tested main revision](https://github.com/Relayna/relayna-spooltail/commit/4abd9ac38b7d5515f6d2db45aa2f863199c4add6), only CI files differed. No source-only broker or client feature is needed for these examples.
+[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) and broker tag `broker-v0.0.9` share revision [61495f0](https://github.com/Relayna/relayna-spooltail/commit/61495f0e0555e44a2ac4499bc037c7dc6cddf52f). At the [tested main revision](https://github.com/Relayna/relayna-spooltail/commit/4abd9ac38b7d5515f6d2db45aa2f863199c4add6), only CI files differed. The native CLI and explicit queue registration require the current source checkout.
 
 | Version | What to check |
 | --- | --- |

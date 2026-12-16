@@ -1,4 +1,4 @@
-//! Serve only the three embedded assets. No filesystem paths come from requests.
+//! Serve only embedded assets. No filesystem paths come from requests.
 use crate::Broker;
 use axum::{
     Router,
@@ -7,7 +7,7 @@ use axum::{
     routing::get,
 };
 
-fn asset(media: &'static str, body: &'static str) -> impl IntoResponse {
+fn asset(media: &'static str, body: impl IntoResponse) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, media),
@@ -16,7 +16,7 @@ fn asset(media: &'static str, body: &'static str) -> impl IntoResponse {
             (header::REFERRER_POLICY, "no-referrer"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             ),
         ],
         body,
@@ -40,6 +40,24 @@ pub fn routes() -> Router<Broker> {
         .route(
             "/dashboard/style.css",
             get(|| async { asset("text/css; charset=utf-8", include_str!("style.css")) }),
+        )
+        .route(
+            "/dashboard/fonts/Manrope-4.505.woff2",
+            get(|| async {
+                asset(
+                    "font/woff2",
+                    include_bytes!("fonts/Manrope-4.505.woff2").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/dashboard/fonts/Manrope-OFL.txt",
+            get(|| async {
+                asset(
+                    "text/plain; charset=utf-8",
+                    include_str!("fonts/Manrope-OFL.txt"),
+                )
+            }),
         )
 }
 
@@ -68,6 +86,8 @@ mod tests {
             ("/dashboard/", "text/html"),
             ("/dashboard/app.js", "text/javascript"),
             ("/dashboard/style.css", "text/css"),
+            ("/dashboard/fonts/Manrope-4.505.woff2", "font/woff2"),
+            ("/dashboard/fonts/Manrope-OFL.txt", "text/plain"),
         ] {
             let response = request(path).await?;
             assert_eq!(response.status(), StatusCode::OK);
@@ -77,6 +97,7 @@ mod tests {
             assert!(headers[header::CONTENT_TYPE].to_str()?.starts_with(mime));
             let policy = headers[header::CONTENT_SECURITY_POLICY].to_str()?;
             assert!(policy.contains("default-src 'none'"));
+            assert!(policy.contains("font-src 'self';"));
             assert!(policy.contains("frame-ancestors 'none'"));
             assert!(!policy.contains("unsafe-inline"));
         }

@@ -1,0 +1,16 @@
+{
+  "name": "spooltail-dashboard",
+  "private": true,
+  "scripts": {
+    "build": "bun build.mjs && bun --bun run tailwindcss -i dashboard.css -o ../src/dashboard/style.css",
+    "test": "bun test ../tests/dashboard.test.js ../tests/watch-task.test.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "jsdom": "29.1.1",
+    "svelte": "5.61.1",
+    "tailwind-variants": "4.1.0",
+    "tailwindcss": "4.3.5"
+  },
+  "packageManager": "bun@1.4.5"
+}

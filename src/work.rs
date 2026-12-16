@@ -346,6 +346,31 @@ pub(crate) struct WorkStats {
 }
 
 impl Store {
+    // Registration is discovery metadata only. In particular it must never
+    // create a lease, skip a retained record, or advance a stream checkpoint.
+    pub(crate) fn register_queue(&mut self, topic: &str, group: &str) -> Result<bool> {
+        self.ensure_writable()?;
+        identifier(topic)?;
+        identifier(group)?;
+        if self.audit_only.contains(topic) {
+            return Err(Problem::Invalid("audit-only topics have no work queues".into()).into());
+        }
+        Ok(self.db.execute(
+            "INSERT INTO registered_queues(topic,name) VALUES(?,?) ON CONFLICT DO NOTHING",
+            params![topic, group],
+        )? == 1)
+    }
+
+    pub(crate) fn unregister_queue(&mut self, topic: &str, group: &str) -> Result<bool> {
+        self.ensure_writable()?;
+        identifier(topic)?;
+        identifier(group)?;
+        Ok(self.db.execute(
+            "DELETE FROM registered_queues WHERE topic=? AND name=?",
+            params![topic, group],
+        )? == 1)
+    }
+
     pub(crate) fn admit_service_publish(
         &self,
         task: &str,
@@ -496,6 +521,27 @@ mod tests {
             journal.write_all(&body)?;
         }
         journal.flush()?;
+        Ok(())
+    }
+
+    #[test]
+    fn queue_registration_survives_restart_and_excludes_audit_only_topics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        store.db.execute(
+            "INSERT INTO retention_policies VALUES ('jobs',1000,2000,0,0)",
+            [],
+        )?;
+        assert!(store.register_queue("jobs", "g")?);
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert!(!store.register_queue("jobs", "g")?);
+        let topics = std::collections::BTreeSet::from([String::from("jobs")]);
+        assert!(store.enable_retirement(topics.clone()).is_err());
+        assert!(store.unregister_queue("jobs", "g")?);
+        assert!(!store.unregister_queue("jobs", "g")?);
+        store.enable_retirement(topics)?;
+        assert!(store.register_queue("jobs", "g").is_err());
         Ok(())
     }
 

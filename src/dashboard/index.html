@@ -5,119 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>Spooltail · Broker dashboard</title>
+  <link rel="preload" href="./fonts/Manrope-4.505.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="license" href="./fonts/Manrope-OFL.txt" title="Manrope font license">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
-  <aside>
-    <a class="brand" href="#overview"><svg aria-hidden="true"><use href="#i-layers"/></svg> Spooltail</a>
-    <nav aria-label="Broker">
-      <a href="#overview"><svg aria-hidden="true"><use href="#i-layout-dashboard"/></svg> Overview</a>
-      <a href="#queues"><svg aria-hidden="true"><use href="#i-list-tree"/></svg> Queues</a>
-      <a href="#tasks"><svg aria-hidden="true"><use href="#i-search"/></svg> <span class="wide">Task explorer</span><span class="compact">Tasks</span></a>
-      <a href="#dead-letters"><svg aria-hidden="true"><use href="#i-inbox"/></svg> Dead letters</a>
-      <a href="#consumers"><svg aria-hidden="true"><use href="#i-network"/></svg> Consumers</a>
-    </nav>
-    <div class="host"><svg aria-hidden="true"><use href="#i-server"/></svg> <span id="host"></span></div>
-  </aside>
-
-  <main id="main" tabindex="-1">
-    <header>
-      <h1 id="title">Overview</h1>
-      <div class="controls">
-        <span id="updated"></span>
-        <button id="poll" title="Pause automatic refresh" aria-label="Pause automatic refresh">
-          <span class="dot"></span><span id="poll-label">Live · 5s</span><svg aria-hidden="true"><use href="#i-pause"/></svg>
-        </button>
-        <button id="refresh" title="Refresh now" aria-label="Refresh now"><svg aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
-      </div>
-    </header>
-    <noscript>This dashboard needs JavaScript to read broker data.</noscript>
-    <div id="notice" role="status" hidden></div>
-    <div id="error" role="alert" hidden></div>
-
-    <section id="overview" aria-label="Broker overview" hidden>
-      <div class="metrics surface">
-        <article>
-          <h2><svg aria-hidden="true"><use href="#i-arrow-up-right"/></svg> Publish rate</h2><strong id="publish-rate"></strong> /s
-          <p id="publish-latency"></p>
-        </article>
-        <article>
-          <h2><svg aria-hidden="true"><use href="#i-arrow-down-left"/></svg> Claim rate</h2><strong id="claim-rate"></strong> /s
-          <p id="claim-latency"></p>
-        </article>
-        <article>
-          <h2><svg aria-hidden="true"><use href="#i-key-round"/></svg> Active leases</h2><strong id="leases"></strong>
-          <p id="waiting"></p>
-        </article>
-        <article>
-          <h2><svg aria-hidden="true"><use href="#i-hard-drive"/></svg> Free disk</h2><strong id="free"></strong>
-          <p id="reserve"></p>
-        </article>
-      </div>
-      <div class="split">
-        <section class="panel surface graph">
-          <div class="row">
-            <h2>Traffic</h2>
-            <div class="switch" role="group" aria-label="Chart metric">
-              <button id="throughput" aria-pressed="true">Rate</button>
-              <button id="latency" aria-pressed="false">Latency</button>
-            </div>
-          </div>
-          <div class="legend"><span>Published</span><span>Claimed</span><span id="unit"></span></div>
-          <canvas id="chart" aria-hidden="true"></canvas>
-          <div class="row">
-            <span id="window"></span>
-            <button class="plain" id="samples">View data <svg aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
-          </div>
-        </section>
-        <section class="panel surface">
-          <h2>Journal storage</h2>
-          <div class="total" id="journal"></div>
-          <small id="share"></small>
-          <meter id="packed-share" min="0" max="1" aria-label="Packed share of journal bytes"></meter>
-          <dl id="storage"></dl>
-        </section>
-      </div>
-      <section class="panel surface">
-        <h2>Broker details</h2>
-        <dl id="broker"></dl>
-      </section>
-    </section>
-
-    <section id="browser" aria-labelledby="title" hidden>
-      <form id="search" hidden>
-        <label class="sr-only" for="task-id">Exact task ID</label>
-        <input id="task-id" name="task_id" type="search" placeholder="Enter an exact task ID" autocomplete="off" maxlength="256">
-        <button class="primary"><svg aria-hidden="true"><use href="#i-search"/></svg> Search</button>
-        <a href="#tasks" id="clear" hidden>Clear</a>
-      </form>
-      <section class="surface">
-        <div class="row listing">
-          <h2 id="list-title"></h2>
-          <button id="lookup" hidden><svg aria-hidden="true"><use href="#i-search"/></svg> Inspect queue</button>
-        </div>
-        <div id="content"></div>
-        <footer class="row" hidden>
-          <span id="page"></span>
-          <div class="controls">
-            <button id="previous"><svg aria-hidden="true"><use href="#i-chevron-left"/></svg> Previous</button>
-            <button id="next">Next <svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
-          </div>
-        </footer>
-      </section>
-    </section>
-    <p id="loading" role="status">Connecting to broker…</p>
-  </main>
-
-  <dialog aria-labelledby="dialog-title">
-    <div class="row">
-      <h2 id="dialog-title"></h2>
-      <button id="close" aria-label="Close dialog"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
-    </div>
-    <div id="detail"></div>
-  </dialog>
+  <noscript>This dashboard needs JavaScript to read broker data.</noscript>
+  <div id="app"></div>
+    <svg class="icons" aria-hidden="true">
+      <defs>
+        <pattern id="current" width="64" height="24" patternUnits="userSpaceOnUse">
+          <path d="M0 9 Q16 4 32 9 T64 9 V24 H0Z"/>
+        </pattern>
+        <symbol id="liquid" overflow="hidden">
+          <rect width="100%" height="100%"/>
+          <rect class="flow" x="-64" height="100%" fill="url(#current)"/>
+        </symbol>
+      </defs>
+    </svg>
   <!-- Lucide v0.468.0, https://lucide.dev
 ISC License
 
@@ -136,6 +42,10 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 -->
   <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M10.3 4a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3Z"/>
+      <path d="M12 9v4m0 4h.01"/>
+    </symbol>
     <symbol id="i-arrow-down-left" viewBox="0 0 24 24">
       <path d="M17 7 7 17" />
       <path d="M17 17H7V7" />
@@ -205,6 +115,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       <path d="M21 3v5h-5" />
       <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
       <path d="M8 16H3v5" />
+    </symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24">
+      <path d="M3 6h4m4 0h10M3 18h10m4 0h4"/>
+      <circle cx="9" cy="6" r="2"/><circle cx="15" cy="18" r="2"/>
     </symbol>
     <symbol id="i-search" viewBox="0 0 24 24">
       <circle cx="11" cy="11" r="8" />

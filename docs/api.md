@@ -2,10 +2,17 @@
 
 Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below are relative to the HTTP listener. Send JSON bodies with `Content-Type: application/json`. For the gRPC contract and cursor formats, see [Connect clients](clients.md#enable-grpc).
 
+## Queue registration
+
+The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restrict discovery and mutation access on the trusted listener. With the dashboard disabled, discovery includes only explicitly registered queues. With it enabled, discovery also includes lease and waiter groups. Counts can represent the same topic record in several independent groups. Registration preserves existing work, checkpoints and lease generations. It is incompatible with audit-only topics.
+
 ## Routes
 
 | Method and path | Behavior |
 | --- | --- |
+| `GET /queues` | Discover up to 24 queue summaries, total depth, storage capacity, scope and broker version. Pass the opaque `next` cursor as `after`. |
+| `PUT /topics/{topic}/work/{group}` | Register the pair for discovery. Returns `topic`, `group` and whether the registration was `created`. |
+| `DELETE /topics/{topic}/work/{group}` | Unregister the pair. Returns `topic`, `group` and whether a registration was `removed`. Leaves messages, leases and progress intact. |
 | `POST /topics/{topic}/records` | Append a JSON object with string `task_id` and `event_id`. Returns its offset after durable append. See [background indexing](storage.md#batch-partition-index-updates) for when SQLite catches up. |
 | `GET /topics/{topic}/tasks/{task}/latest` | Return `{offset,event}` or HTTP 404. |
 | `GET /topics/{topic}/tasks/{task}/history?after=E41` | Return up to 64 retained records in order. For the next page, pass the last record’s event ID. An empty array means caught up. |
