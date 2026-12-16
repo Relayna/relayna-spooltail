@@ -64,6 +64,14 @@ Use a blocking claim with `wait_ms` to pick up work promptly. The delay remains 
 
 Waking leaves active leases and explicit retry delays intact. Normal partition and quota checks still apply. Custom topic layouts and leases claimed before opt-in keep their timers. Leave the setting unset or use `0` for timer-only operation.
 
+### Operate a large waiting queue
+
+Use a small worker pool with blocking claims. A deferred task holds no worker connection. Choose the delay from the next question deadline or a fallback check within one hour. Save the feedback cursor and any question deadline before deferring. Retain the task and its controls through recovery. Keep the opt-in enabled across restarts.
+
+Check `GET /topics/inference.tasks/work/workers/stats` for the actual group. With only parked work, expect `delayed` to equal `queue_depth`, with zero `leased` and `ready`. Explicit retries also count as delayed. A rising `retries_total` or `expired_lease_redeliveries_total` in one process indicates retries or missed lease deadlines. Both totals reset at restart. Repeated deferral can still cause churn without increasing either total. Check for advancing generations and deferral counts without new input, and lengthen short fallback timers where deadlines allow.
+
+If an answer appears stuck, verify its receipt against the task history, service prefix, exact task ID and control topic. Check that the lease was claimed with wakes enabled. Ready work can still wait for a worker, quota or matching partition. When both controls arrive, one claim can cover both. Check cancellation and replay feedback before deciding the outcome. Use the [isolated wake test](verify.md#deferred-work-at-scale) to verify a build away from live queues.
+
 ## Complete a claimed task
 
 Suppose a worker claims task `T7` from `inference.tasks` in group `workers` and receives work offset `42` and generation `3`. To finish it, send one request to `POST /topics/inference.tasks/work/workers/complete`.

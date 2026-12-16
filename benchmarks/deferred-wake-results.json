@@ -1,0 +1,44 @@
+{
+  "broker": "sha256:ebbd0ebb454607bc0e6f31260abcc13c2c7a0b8766e52ba2cad27057763fc0e8",
+  "index_mode": "shared",
+  "parked": 2000,
+  "parked_per_second": 37.48,
+  "idle": {
+    "seconds": 3.012,
+    "empty_waits": 3,
+    "payload_reads": 0
+  },
+  "restart_seconds": 0.766,
+  "recovered_ready": 2,
+  "race_probes": 5,
+  "wake": {
+    "feedback": {
+      "count": 1000,
+      "p50_ms": 5.016,
+      "p95_ms": 44.989,
+      "p99_ms": 171.677,
+      "max_ms": 585.202
+    },
+    "cancel": {
+      "count": 1000,
+      "p50_ms": 4.837,
+      "p95_ms": 57.39,
+      "p99_ms": 154.011,
+      "max_ms": 477.814
+    }
+  },
+  "drain_seconds": 69.708,
+  "completed_per_second": 28.69,
+  "final_queue": {
+    "queue_depth": 0,
+    "ready": 0,
+    "leased": 0,
+    "delayed": 0,
+    "dead_lettered": 0,
+    "expired_leases": 0,
+    "oldest_ready_age_ms": null,
+    "expired_lease_redeliveries_total": 0,
+    "retries_total": 0,
+    "retries_per_minute": 0
+  }
+}

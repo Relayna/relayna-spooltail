@@ -71,6 +71,7 @@ jobs:
           cache-dependency-glob: |
             python/uv.lock
             tests/acceptance.py
+            tests/deferred_wake.py
             tests/grpc_acceptance.py
 
       - name: Check generated Python gRPC bindings
@@ -92,6 +93,9 @@ jobs:
         env:
           SPOOLTAIL_INDEX_MODE: partitioned
         run: uv run --python 3.11 --script tests/acceptance.py --events 1000
+
+      - name: Check targeted wakes across a broker restart
+        run: uv run --python 3.11 --script tests/deferred_wake.py --tasks 32
 
       - name: Test dashboard views and collect JavaScript coverage
         run: |
