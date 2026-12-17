@@ -264,7 +264,15 @@ def subscriptions(broker):
     expect_http(409, lambda: settle(new, "ack"))
     retry = broker.request(work + "/claim", {"lease_ms": 30_000})
     settle(retry, "renew", 30_000)
-    settle(retry, "ack")
+    assert retry["deferrals"] == 0
+    for delay in (-1, 0, 3_600_001):
+        expect_http(400, lambda: settle(retry, "defer", delay))
+    settle(retry, "defer", 50)
+    expect_http(409, lambda: settle(retry, "defer", 50))
+    resumed = broker.request(work + "/claim", {"lease_ms": 30_000, "wait_ms": 2000})
+    assert resumed["record"] == retry["record"]
+    assert resumed["generation"] == retry["generation"] + 2 and resumed["deferrals"] == 1
+    settle(resumed, "ack")
     settle(b, "dead-letter")
     assert broker.request(work + "/claim", {"lease_ms": 30_000}) is None
     assert broker.request(audit + "/next")["offset"] == second

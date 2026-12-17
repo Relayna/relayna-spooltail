@@ -15,7 +15,7 @@ A topic holds records. How you read it determines who sees each record and what 
 1. Publish once with a stable `task_id` and `event_id`. On an ambiguous response, resend the exact payload, including timestamps. Different content under the same identity conflicts.
 2. Claim in the intended group. An empty claim means no eligible record was available. Each new group has independent progress, so giving each replica its own group can repeat work.
 3. Keep the returned offset and generation. Allow time for processing and settlement. Renew before expiry if needed. A worker that loses its lease must stop. Another worker can reclaim the same offset with a new generation.
-4. Use `settle` with `ack` for work that needs no terminal event. Use `complete` to acknowledge the lease and append a terminal status together. A standalone status publish leaves the lease unsettled. For a temporary failure, retry with a delay. For an operator decision, [dead-letter the record](workers.md#inspect-and-redrive-dead-letters).
+4. Use `settle` with `ack` for work that needs no terminal event. Use `complete` to acknowledge the lease and append a terminal status together. A standalone status publish leaves the lease unsettled. For a temporary failure, retry with a delay. To [wait for user input](workers.md#wait-for-user-input), use `defer`. For an operator decision, [dead-letter the record](workers.md#inspect-and-redrive-dead-letters).
 
 Try the [lease expiry drill](workers.md#reclaim-an-expired-lease) to see a late acknowledgement rejected.
 

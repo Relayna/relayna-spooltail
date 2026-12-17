@@ -76,7 +76,7 @@ SPOOLTAIL_SERVICE_FAIRNESS=1 ./target/release/spooltail
 
 Supply `owner_service` on the first publish for a task. Spooltail saves that owner across topics, including on a single-partition broker. Tasks already stored without an owner remain in the default lane. Quotas use the stored owner and apply across its topics and work groups. The publish hint assumes trusted producers.
 
-- `max_in_flight` caps the service's unexpired work leases. A claim skips a service at its limit and can still serve other eligible work. Acknowledgement, retry, completion, and expiry release capacity.
+- `max_in_flight` caps the service's unexpired work leases. A claim skips a service at its limit and can still serve other eligible work. Acknowledgement, retry, deferral, dead-lettering, completion, and expiry release capacity.
 - `max_pending_publishes` caps the service's concurrent append requests waiting for or using the journal. Excess requests receive HTTP 429 or gRPC `RESOURCE_EXHAUSTED`. Exact retries of committed events, cancellation requests, and lease completion can still proceed.
 - Omit a limit for unlimited capacity of that kind. Fairness is opt-in. Each claim scope, defined by topic, work group, and optional partition, serves the least recently served eligible owner with the oldest ready offset within that owner's lane. Unowned tasks share one lane. Turns survive restart. With fairness off, claims use offset order among eligible work.
 
@@ -84,7 +84,7 @@ Supply `owner_service` on the first publish for a task. Spooltail saves that own
 
 Use the [HTTP routes](api.md#routes) or the gRPC `GetWorkStats` and `GetStreamLag` operations. Work stats count ready, leased, and delayed records in `queue_depth` and report dead letters separately. The ready count reflects visibility deadlines before service quota checks. `oldest_ready_age_ms` measures the time since the earliest ready offset was accepted. It is null for an empty ready queue or a legacy record without an acceptance time.
 
-`expired_leases` counts leases that have expired and can be reclaimed. `expired_lease_redeliveries_total` counts successful claims of expired leases since startup. `retries_total` counts accepted explicit retry settlements, and `retries_per_minute` counts them over the last 60 one-second buckets. Those counters reset on restart and are attributed to the service and work partition at the time of the operation.
+`expired_leases` counts leases that have expired and can be reclaimed. `expired_lease_redeliveries_total` counts successful claims of expired leases since startup. `retries_total` counts accepted explicit retry settlements, and `retries_per_minute` counts them over the last 60 one-second buckets. Those counters reset on restart and are attributed to the service and work partition at the time of the operation. [Voluntary deferrals](workers.md#wait-for-user-input) count as delayed work and leave both retry counters unchanged.
 
 Stream lag counts retained, uncommitted records after the group's checkpoint, even when offsets are sparse. `retention_gap` indicates that retention removed unprocessed records. A lag query never creates or advances a checkpoint. Match the consumer's partition scope to inspect its lag.
 

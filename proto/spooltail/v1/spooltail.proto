@@ -93,6 +93,8 @@ message ClaimResponse {
   int64 lease_until_ms = 3;
   // Current task placement; record.partition identifies the original append.
   uint32 partition = 4;
+  // Voluntary deferrals of this record in this work group since last redrive.
+  uint64 deferrals = 5;
 }
 message WorkStatsRequest {
   string topic = 1;
@@ -119,6 +121,8 @@ enum SettlementAction {
   SETTLEMENT_ACTION_RENEW = 2;
   SETTLEMENT_ACTION_RETRY = 3;
   SETTLEMENT_ACTION_DEAD_LETTER = 4;
+  // Release the lease for delay_ms (1..3600000) without counting a retry.
+  SETTLEMENT_ACTION_DEFER = 5;
 }
 message SettleRequest {
   string topic = 1;
