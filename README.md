@@ -4,6 +4,8 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
+**Source version 0.1.0** adds [deferred claims and control messages](docs/workers.md#wait-for-user-input). [Back up the volume](docs/deployment.md#upgrade-to-010) before the first start. The broker migrates the lease table on open.
+
 **[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.1.3. The broker remains a prototype. It has one writer per data directory, no built-in authentication, no broker replication and no automatic failover. Keep both listeners private.
 
 ## Run one task locally

@@ -80,6 +80,19 @@ The standard RabbitMQ stream arm uses normal publisher confirms. The synchronous
 
 The recorded mixed-payload run includes three trials per arm, with 768 missed records and about 240 live publishes per second. [Raw trial results](durable-replay-results.json)
 
+## Targeted wakes with 2,000 waiting tasks
+
+The [deferred work test](../tests/deferred_wake.py) parked 2,000 jobs in a single work group at 37.48 jobs/s. Three one-second idle waits produced zero deliveries and zero payload reads. Five separate race probes passed, including a simultaneous edit and cancellation that produced one claim. After a hard broker restart, the original 2,000 jobs were still delayed and two additional committed wakes were ready. The first queue check finished 0.766 s after starting the restart.
+
+| Control | Jobs | Dispatch to claim p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebSocket feedback | 1,000 | 5.016 ms | 44.989 ms | 171.677 ms | 585.202 ms |
+| HTTP cancellation | 1,000 | 4.837 ms | 57.390 ms | 154.011 ms | 477.814 ms |
+
+Each original job resumed once at generation 3 with one deferral. The driver verified the exact control and terminal event for each task. It drained the group in 69.708 s (28.69 jobs/s) with no retries, expired leases, dead letters or outstanding work.
+
+This single trial used a local Linux ARM64 release image on a shared Docker Desktop host, one CPU, 384 MiB, the shared SQLite index, dashboard collection and Python 3.11.18. One worker waited for one control at a time. The reported rate includes client coordination and verification. The wide latency tail matters when setting timeouts. Repeat on representative storage and load before choosing a service target. See the [raw results and image ID](deferred-wake-results.json) and [reproduction instructions](../docs/verify.md#deferred-work-at-scale).
+
 ## Claims after a long work history
 
 Use a release binary to compare claim latency at different counts of already acknowledged jobs. Run from the repository root.

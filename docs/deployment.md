@@ -2,6 +2,14 @@
 
 Use the repository root for build and chart commands. The broker has no built-in authentication. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
 
+## Upgrade to 0.1.0
+
+1. Stop writers and the broker, then back up the entire volume offline. Keep the previous image and configuration with that backup.
+2. Start one broker per volume. The first open adds deferral counts and wake offsets to existing leases. To roll back, stop the new broker and restore the pre-upgrade backup before starting the previous binary. Older brokers cannot insert leases into the migrated tables.
+3. Upgrade the Python client before using [deferred work](workers.md#wait-for-user-input). Enable `SPOOLTAIL_WAKE_DEFERRED=1` for prompt feedback and cancellation on a trusted network. Keep a finite deadline for recovery.
+
+Chart 0.2.0 defaults to broker 0.1.0. Until an image is published, supply a locally built image and tag through `image.repository` and `image.tag`. The download examples below refer to the published 0.0.9 artifacts.
+
 ## Run the broker in Docker
 
 Use a new volume name if `spooltail-data` already exists. With Docker and registry access, pull the Linux amd64 broker from GitHub Container Registry and use a named volume for its journal and SQLite index. For an unreleased checkout, build locally with `docker build -t spooltail:local .` and use that image in the run command.

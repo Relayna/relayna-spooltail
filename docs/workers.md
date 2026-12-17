@@ -52,6 +52,8 @@ Both attempts point to the same record. The first worker lost authority when its
 
 ## Wait for user input
 
+Use broker and Python client 0.1.0 for the following examples. The 0.0.9 restart example above covers lease expiry only. Build the matching client from this checkout with `uv build --wheel python`. Before opening an existing volume, follow the [upgrade procedure](deployment.md#upgrade-to-010).
+
 When a task needs an answer, save enough progress for another worker to resume it. Then send a settlement such as `{"offset":42,"generation":3,"action":"defer","delay_ms":500}` to `POST /topics/inference.tasks/work/workers/settle`. Use a delay of 1 to 3,600,000 milliseconds. The worker immediately releases its lease and service quota slot. Stop processing that attempt.
 
 By default, the record stays delayed until the deadline. Once eligible, any worker in the same group can claim it and check for an answer. Deferring and reclaiming advance the generation once each, just like retrying and reclaiming. Only explicit retries increment retry metrics. Each claim reports `deferrals` for that record and work group, initially zero. The count survives restarts and resets on dead-letter redrive. Redrive keeps generations monotonic so old workers remain fenced.
@@ -63,6 +65,14 @@ Set `SPOOLTAIL_WAKE_DEFERRED=1` on the broker before workers claim tasks. This a
 Use a blocking claim with `wait_ms` to pick up work promptly. The delay remains a fallback when no input arrives. A control committed during the claim also makes a subsequent deferral immediately eligible, even if the worker already processed it. On every claim, read cancellation and resume feedback from the last applied event ID. Replaying an existing receipt cannot trigger another wake.
 
 Waking leaves active leases and explicit retry delays intact. Normal partition and quota checks still apply. Custom topic layouts and leases claimed before opt-in keep their timers. Leave the setting unset or use `0` for timer-only operation.
+
+### Operate a large waiting queue
+
+Use a small worker pool with blocking claims. A deferred task holds no worker connection. Choose the delay from the next question deadline or a fallback check within one hour. Save the feedback cursor and any question deadline before deferring. Retain the task and its controls through recovery. Keep the opt-in enabled across restarts.
+
+Check `GET /topics/inference.tasks/work/workers/stats` for the actual group. With only parked work, expect `delayed` to equal `queue_depth`, with zero `leased` and `ready`. Explicit retries also count as delayed. A rising `retries_total` or `expired_lease_redeliveries_total` in one process indicates retries or missed lease deadlines. Both totals reset at restart. Repeated deferral can still cause churn without increasing either total. Check for advancing generations and deferral counts without new input, and lengthen short fallback timers where deadlines allow.
+
+If an answer appears stuck, verify its receipt against the task history, service prefix, exact task ID and control topic. Check that the lease was claimed with wakes enabled. Ready work can still wait for a worker, quota or matching partition. When both controls arrive, one claim can cover both. Check cancellation and replay feedback before deciding the outcome. Use the [isolated wake test](verify.md#deferred-work-at-scale) to verify a build away from live queues.
 
 ## Complete a claimed task
 
