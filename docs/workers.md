@@ -52,6 +52,8 @@ Both attempts point to the same record. The first worker lost authority when its
 
 ## Wait for user input
 
+Use broker and Python client 0.1.0 for the following examples. The 0.0.9 restart example above covers lease expiry only. Build the matching client from this checkout with `uv build --wheel python`. Before opening an existing volume, follow the [upgrade procedure](deployment.md#upgrade-to-010).
+
 When a task needs an answer, save enough progress for another worker to resume it. Then send a settlement such as `{"offset":42,"generation":3,"action":"defer","delay_ms":500}` to `POST /topics/inference.tasks/work/workers/settle`. Use a delay of 1 to 3,600,000 milliseconds. The worker immediately releases its lease and service quota slot. Stop processing that attempt.
 
 By default, the record stays delayed until the deadline. Once eligible, any worker in the same group can claim it and check for an answer. Deferring and reclaiming advance the generation once each, just like retrying and reclaiming. Only explicit retries increment retry metrics. Each claim reports `deferrals` for that record and work group, initially zero. The count survives restarts and resets on dead-letter redrive. Redrive keeps generations monotonic so old workers remain fenced.
