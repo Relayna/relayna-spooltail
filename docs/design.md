@@ -79,6 +79,20 @@ such as a task move, delayed retry or a shared quota release, still wake a
 broader set of waiters. A wait deadline limits parking time, and storage and
 scheduling latency can extend the total request duration.
 
+With [control-triggered wakes](workers.md#wake-on-feedback-or-cancellation)
+enabled, a claim on `<service>.tasks` saves the highest published offset in
+`leases.wake_after`. Renewal preserves it. Deferral checks the matching feedback
+and cancellation history after that offset in the settlement transaction.
+This covers input that arrived between the worker's last read and settlement.
+Only deferred rows keep this offset in the retry state.
+
+A later control makes matching deferred rows visible in the same coordinator
+transaction that publishes the record. The broker notifies waiting workers
+after commit. Startup checks outstanding deferrals against the recovered
+record index before accepting claims, so a journal sync that survived a
+lost coordinator commit still wakes the task. This offset is internal to
+the lease and leaves consumer checkpoints and task replay cursors unchanged.
+
 ## Operator data
 
 The optional dashboard uses five read-only endpoints beneath

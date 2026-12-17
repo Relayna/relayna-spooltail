@@ -791,6 +791,7 @@ Environment
   SPOOLTAIL_GRPC_TLS_CERT    PEM certificate chain
   SPOOLTAIL_GRPC_TLS_KEY     PEM private key
   SPOOLTAIL_DASHBOARD        Set to 1 to serve /dashboard/ for trusted operators
+  SPOOLTAIL_WAKE_DEFERRED    Set to 1 to wake deferred .tasks on .feedback or .cancel
 
 Example
   SPOOLTAIL_DATA=./data spooltail
