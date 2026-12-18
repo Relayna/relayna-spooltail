@@ -45,7 +45,7 @@
     <dl><Facts pairs={[
       ["Messages in queue", num(result.queue_depth)], ["Ready", num(result.ready)],
       ["Oldest ready", age(result.oldest_ready_age_ms)], ["Leased", num(result.leased)],
-      ["Delayed", num(result.delayed)], ["Dead letters", num(result.dead_lettered)],
+      ["Delayed", num(result.delayed)], ["Waiting for input (included in delayed)", num(result.waiting_input)], ["Dead letters", num(result.dead_lettered)],
       ["Expired leases", num(result.expired_leases)],
       ["Expired lease redeliveries", num(result.expired_lease_redeliveries_total)],
       ["Retries in the last minute", num(result.retries_per_minute)],

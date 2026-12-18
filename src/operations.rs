@@ -7,7 +7,7 @@ use axum::{
     extract::{Query, State},
     routing::get,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -94,6 +94,8 @@ pub fn init(s: &mut Store) -> Result<()> {
         CREATE INDEX IF NOT EXISTS active_lease_deadlines ON leases(visible_at) WHERE state='pending';
         CREATE INDEX IF NOT EXISTS dashboard_dead ON leases(offset,name) WHERE state='dead';
         CREATE INDEX IF NOT EXISTS dashboard_by_offset ON leases(offset,name);
+        CREATE INDEX IF NOT EXISTS dashboard_waits ON leases(offset,visible_at,name)
+            WHERE state='retry' AND deferred=1;
         CREATE TABLE IF NOT EXISTS dashboard_status(offset INTEGER PRIMARY KEY, key INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS dashboard_by_status ON dashboard_status(key,offset);
         CREATE TEMP TABLE dashboard_groups(topic TEXT,name TEXT,PRIMARY KEY(topic,name)) WITHOUT ROWID;
@@ -109,13 +111,22 @@ pub fn init(s: &mut Store) -> Result<()> {
              CREATE INDEX temp.pending_by_status ON dashboard_pending(key,offset);",
         )?;
     }
+    // In partitioned mode the live records projection is connection-local.
+    let schema = if s.split.is_some() { "temp" } else { "main" };
+    s.db.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {schema}.dashboard_feedback ON records(offset) WHERE topic GLOB '?*.feedback';
+         CREATE INDEX IF NOT EXISTS {schema}.dashboard_cancel ON records(offset) WHERE topic GLOB '?*.cancel';"
+    ))?;
     backfill_statuses(s)?;
     for op in ["INSERT", "UPDATE"] {
         s.db.execute_batch(&format!(
             "CREATE TEMP TRIGGER dashboard_{op} AFTER {op} ON leases BEGIN
                 INSERT INTO dashboard_groups VALUES(NEW.topic,NEW.name) ON CONFLICT DO NOTHING;
                 INSERT INTO dashboard_lease_events(offset,name,generation,state,visible_at,at_ms)
-                    VALUES(NEW.offset,NEW.name,NEW.generation,NEW.state,NEW.visible_at,
+                    VALUES(NEW.offset,NEW.name,NEW.generation,
+                        CASE WHEN NEW.deferred=1 AND NEW.state='retry'
+                             THEN CASE WHEN NEW.visible_at=0 THEN 'woken' ELSE 'deferred' END
+                             ELSE NEW.state END,NEW.visible_at,
                         CAST(unixepoch('subsec')*1000 AS INTEGER));
                 DELETE FROM dashboard_lease_events WHERE offset=NEW.offset AND id <= (
                     SELECT id FROM dashboard_lease_events WHERE offset=NEW.offset
@@ -201,6 +212,25 @@ fn disk_capacity(free: u64, total: u64, reserve: u64, in_flight: u64) -> Value {
     })
 }
 
+// A task may be parked in several work groups. Count it once by task ID,
+// while preserving the number of outstanding group deliveries separately.
+// The lease history is bounded and may omit a still-current deferral.
+fn waiting_summary(db: &Connection, task: Option<&str>) -> Result<Value> {
+    Ok(db
+        .prepare_cached(
+            "SELECT COUNT(DISTINCT r.task),COUNT(*)
+         FROM leases l INDEXED BY dashboard_waits CROSS JOIN records r ON l.offset=r.offset
+         WHERE l.state='retry' AND l.deferred=1 AND l.visible_at>?1
+           AND (?2 IS NULL OR r.task=?2)
+           AND r.offset>=COALESCE((SELECT first_offset FROM floors WHERE topic=r.topic),1)",
+        )?
+        .query_row(params![now()?, task], |row| {
+            Ok(json!({
+                "tasks":row.get::<_,i64>(0)?, "deliveries":row.get::<_,i64>(1)?
+            }))
+        })?)
+}
+
 async fn overview(State(b): State<Broker>) -> Reply {
     let mut view = b
         .run(|s| {
@@ -210,6 +240,7 @@ async fn overview(State(b): State<Broker>) -> Reply {
                 .context("operator metrics disabled")?
                 .summary(now()?);
             view["partitions"] = json!(s.partition_ids());
+            view["waiting_input"] = waiting_summary(&s.db, None)?;
             view["waiting_workers"] = json!(
                 s.claim_waiters
                     .waiting()
@@ -301,7 +332,7 @@ pub(crate) async fn queues(State(b): State<Broker>, Query(q): Query<Page>) -> Re
     check_choice(
         q.state.as_deref(),
         &[
-            "empty", "active", "ready", "leased", "delayed", "dead", "retrying",
+            "empty", "active", "ready", "leased", "delayed", "dead", "retrying", "waiting",
         ],
     )?;
     let mut groups = queue_stats(&b).await?;
@@ -322,6 +353,7 @@ pub(crate) async fn queues(State(b): State<Broker>, Query(q): Query<Page>) -> Re
                 Some("ready") => work.ready > 0,
                 Some("leased") => work.leased > 0,
                 Some("delayed") => work.delayed > 0,
+                Some("waiting") => work.waiting_input > 0,
                 Some("dead") => work.dead_lettered > 0,
                 Some("retrying") => work.retries_per_minute > 0,
                 _ => true,
@@ -593,6 +625,8 @@ async fn consumers(State(b): State<Broker>, Query(q): Query<Page>) -> Reply {
 
 #[derive(Default, Deserialize)]
 struct Tasks {
+    activity: Option<String>,
+    group: Option<String>,
     topic: Option<String>,
     partition: Option<u32>,
     status: Option<String>,
@@ -608,11 +642,15 @@ fn leases(db: &Connection, offset: i64) -> Result<Vec<Value>> {
     // Include current rows from before history collection was enabled, without
     // inventing start times, or duplicating the latest captured transition.
     Ok(db.prepare_cached(
-        "WITH timeline AS (
+        "WITH current_leases AS (
+            SELECT name,generation,visible_at,CASE WHEN deferred=1 AND state='retry'
+                THEN CASE WHEN visible_at=0 THEN 'woken' ELSE 'deferred' END
+                ELSE state END AS state FROM leases WHERE offset=?1
+        ), timeline AS (
             SELECT id,name,generation,state,visible_at,at_ms FROM dashboard_lease_events WHERE offset=?1
             UNION ALL
-            SELECT NULL,l.name,l.generation,l.state,l.visible_at,NULL FROM leases l
-             WHERE l.offset=?1 AND NOT EXISTS (
+            SELECT NULL,l.name,l.generation,l.state,l.visible_at,NULL FROM current_leases l
+             WHERE NOT EXISTS (
                SELECT 1 FROM dashboard_lease_events e WHERE e.offset=?1 AND e.name=l.name
                  AND e.state=l.state AND e.generation=l.generation AND e.visible_at=l.visible_at)
         )
@@ -625,6 +663,49 @@ fn leases(db: &Connection, offset: i64) -> Result<Vec<Value>> {
         "visible_at_ms":r.get::<_,i64>(3)?, "at_ms":r.get::<_,Option<i64>>(4)?,
         "reason":r.get::<_,Option<String>>(5)?
     })))?.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn current_waits(
+    s: &Store,
+    offset: i64,
+    topic: &str,
+    group: Option<&str>,
+    at: i64,
+) -> Result<Vec<Value>> {
+    let watch = s.work.watches_controls(topic);
+    Ok(s.db
+        .prepare_cached(
+            "SELECT name,visible_at,deferrals,wake_after IS NOT NULL FROM leases
+         WHERE offset=? AND state='retry' AND deferred=1 AND visible_at>?
+           AND (?3 IS NULL OR name=?3) ORDER BY visible_at,name LIMIT 33",
+        )?
+        .query_map(params![offset, at, group], |r| {
+            Ok(json!({
+                "group": r.get::<_,String>(0)?, "eligible_at_ms": r.get::<_,i64>(1)?,
+                "deferrals": r.get::<_,i64>(2)?, "wake_on_control": watch && r.get::<_,bool>(3)?
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+// Only correlate the same task in the same service. A receipt says nothing
+// about whether a worker has applied the input.
+fn latest_feedback(s: &Store, topic: &str, task: &str) -> Result<Option<Value>> {
+    let Some(service) = topic.strip_suffix(".tasks").filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let control = format!("{service}.feedback");
+    Ok(s.db
+        .prepare_cached(
+            "SELECT event_id,offset FROM records WHERE topic=? AND task=? AND offset>=?
+         ORDER BY offset DESC LIMIT 1",
+        )?
+        .query_row(params![control, task, s.floor(&control)?], |r| {
+            Ok(json!({
+                "topic":control,"event_id":r.get::<_,String>(0)?,"offset":r.get::<_,i64>(1)?
+            }))
+        })
+        .optional()?)
 }
 
 fn event_status(event: &Value) -> &str {
@@ -743,6 +824,13 @@ struct TaskScan {
 
 impl TaskScan {
     fn new(query: Tasks) -> Result<Self> {
+        check_choice(
+            query.activity.as_deref(),
+            &["waiting", "feedback", "cancel"],
+        )?;
+        if let Some(group) = &query.group {
+            identifier(group)?;
+        }
         if let Some(task) = &query.task_id {
             identifier(task)?;
         }
@@ -761,15 +849,37 @@ impl TaskScan {
 
     fn batch(&mut self, s: &Store) -> Result<bool> {
         let q = &mut self.query;
+        let at = now()?;
+        let activity = match q.activity.as_deref() {
+            Some("waiting") => {
+                "AND r.offset IN (
+                SELECT offset FROM leases INDEXED BY dashboard_waits
+                WHERE state='retry' AND deferred=1 AND visible_at>?8 AND (?9 IS NULL OR name=?9)
+            )"
+            }
+            Some("feedback") => "AND r.topic GLOB '?*.feedback'",
+            Some("cancel") => "AND r.topic GLOB '?*.cancel'",
+            _ => "",
+        };
+        let group = if q.group.is_some() && q.activity.as_deref() != Some("waiting") {
+            "AND EXISTS(SELECT 1 FROM leases l WHERE l.offset=r.offset AND l.name=?9)"
+        } else {
+            ""
+        };
         // Start with the most selective ordered seek. CROSS JOIN keeps SQLite
         // from scanning all records for a missing status. Each side of UNION
         // ALL can seek directly to the cursor and merge in descending order.
         let select = |index: &str| {
+            let records = match (q.activity.as_deref(), q.task_id.is_none()) {
+                (Some("feedback"), true) => "records r INDEXED BY dashboard_feedback",
+                (Some("cancel"), true) => "records r INDEXED BY dashboard_cancel",
+                _ => "records r",
+            };
             let (source, offset) = if q.status.is_none() {
-                ("records r".to_owned(), "r.offset")
-            } else if q.task_id.is_some() {
+                (records.to_owned(), "r.offset")
+            } else if q.task_id.is_some() || q.activity.is_some() {
                 (
-                    format!("records r CROSS JOIN {index} c ON c.offset=r.offset AND c.key=?7"),
+                    format!("{records} CROSS JOIN {index} c ON c.offset=r.offset AND c.key=?7"),
                     "r.offset",
                 )
             } else {
@@ -785,7 +895,7 @@ impl TaskScan {
             };
             format!(
                 "SELECT {offset},r.len,r.partition,r.segment,r.pos FROM {source}
-                 WHERE {offset} BETWEEN ?1 AND ?5 AND {task_filter}
+                 WHERE {offset} BETWEEN ?1 AND ?5 AND {task_filter} {activity} {group}
                    AND r.offset>=COALESCE((SELECT first_offset FROM floors WHERE topic=r.topic),1)
                    AND (?3 IS NULL OR r.topic=?3) AND (?4 IS NULL OR r.partition=?4)
                    AND (?6='' OR instr(lower(r.task),lower(?6)) OR instr(lower(r.event_id),lower(?6)))"
@@ -796,7 +906,7 @@ impl TaskScan {
             sql.push_str(" UNION ALL ");
             sql.push_str(&select("dashboard_pending"));
         }
-        sql.push_str(" ORDER BY 1 DESC LIMIT ?8");
+        sql.push_str(" ORDER BY 1 DESC LIMIT ?10");
         let mut stmt = s.db.prepare_cached(&sql)?;
         let mut rows = stmt.query(params![
             q.min_offset.unwrap_or(1),
@@ -808,6 +918,8 @@ impl TaskScan {
                 .min(q.before.map_or(i64::MAX, |n| n - 1)),
             q.q,
             q.status.as_deref().map(status_key),
+            at,
+            q.group,
             PAGE_LIMIT
         ])?;
         let mut scanned = 0;
@@ -853,10 +965,18 @@ impl TaskScan {
             }
             self.bytes += len;
             let (task, event_id) = frame.key()?;
+            let mut waits = current_waits(s, offset, &frame.topic, q.group.as_deref(), at)?;
+            let more_waits = waits.len() > 32;
+            waits.truncate(32);
+            let feedback = if !waits.is_empty() {
+                latest_feedback(s, &frame.topic, task)?
+            } else {
+                None
+            };
             self.items.push(
                 json!({"topic":frame.topic,"task_id":task,"event_id":event_id,"offset":offset,
                 "partition":partition,"accepted_at_ms":frame.accepted_at_ms,"event":frame.event,
-                "leases":leases(&s.db,offset)?}),
+                "leases":leases(&s.db,offset)?, "waits":waits,"more_waits":more_waits,"latest_feedback":feedback}),
             );
         }
         Ok(exhausted)
@@ -881,9 +1001,10 @@ async fn tasks(State(b): State<Broker>, Query(q): Query<Tasks>) -> Reply {
             break;
         }
     }
+    let task = scan.query.task_id.clone();
     let mut view = scan.result();
-    let (topics, partitions) = b
-        .run(|s| {
+    let (topics, partitions, groups, waiting) = b
+        .run(move |s| {
             Ok((
                 // Seek once per topic instead of walking every index entry on every page.
                 choices(
@@ -895,9 +1016,16 @@ async fn tasks(State(b): State<Broker>, Query(q): Query<Tasks>) -> Reply {
                 ) SELECT name FROM topics WHERE name IS NOT NULL ORDER BY name",
                 )?,
                 s.partition_ids(),
+                choices(
+                    &s.db,
+                    "SELECT DISTINCT name FROM dashboard_groups ORDER BY name",
+                )?,
+                waiting_summary(&s.db, task.as_deref())?,
             ))
         })
         .await?;
+    view["waiting_input"] = waiting;
+    view["groups"] = groups;
     view["topics"] = topics;
     view["partitions"] = json!(partitions);
     Ok(Json(view))
@@ -1098,6 +1226,70 @@ mod tests {
             .cursor::<(String, String)>()
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn input_waits_follow_deadlines_and_retention_even_without_lease_history() -> Result<()> {
+        let dir = tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        let topic = "review.tasks";
+        let offset = s.append(topic, json!({"task_id":"T7","event_id":"start"}))?;
+        for group in ["current", "elapsed", "retry"] {
+            let claim = s.claim(topic, group, 30000, None)?.unwrap();
+            let action = if group == "retry" { "retry" } else { "defer" };
+            s.settle(topic, group, offset, claim.generation, action, 60000)?;
+        }
+        s.db.execute("UPDATE leases SET visible_at=1 WHERE name='elapsed'", [])?;
+        init(&mut s)?;
+        let waiting = || Tasks {
+            activity: Some("waiting".into()),
+            ..Default::default()
+        };
+        let events = timeline(&s, waiting())?;
+        assert_eq!(events["items"][0]["waits"].as_array().unwrap().len(), 1);
+        assert_eq!(events["items"][0]["waits"][0]["group"], "current");
+        assert_eq!(s.work_stats(topic, "elapsed", None, None)?.waiting_input, 0);
+        assert_eq!(s.work_stats(topic, "retry", None, None)?.waiting_input, 0);
+        assert_eq!(s.work_stats(topic, "current", None, None)?.waiting_input, 1);
+        s.expire_before(topic, offset + 1)?;
+        assert_eq!(timeline(&s, waiting())?["items"], json!([]));
+        assert_eq!(s.work_stats(topic, "current", None, None)?.waiting_input, 0);
+        assert_eq!(waiting_summary(&s.db, None)?["tasks"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_recognizes_only_provable_legacy_deferrals() -> Result<()> {
+        let dir = tempdir()?;
+        let mut s = Store::open(dir.path())?;
+        s.enable_deferred_wakes()?;
+        let topic = "review.tasks";
+        let offset = s.append(topic, json!({"task_id":"T7","event_id":"start"}))?;
+        for group in ["armed", "retry"] {
+            let claim = s.claim(topic, group, 30000, None)?.unwrap();
+            s.settle(
+                topic,
+                group,
+                offset,
+                claim.generation,
+                if group == "retry" { "retry" } else { "defer" },
+                60000,
+            )?;
+        }
+        // Recreate the previous schema with identical cumulative counts.
+        s.db.execute_batch(
+            "ALTER TABLE leases DROP COLUMN deferred;
+            UPDATE leases SET deferrals=1;",
+        )?;
+        drop(s);
+        let mut s = Store::open(dir.path())?;
+        s.enable_deferred_wakes()?;
+        init(&mut s)?;
+        let waits = current_waits(&s, offset, topic, None, now()?)?;
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0]["group"], "armed");
+        assert_eq!(waits[0]["wake_on_control"], true);
         Ok(())
     }
 

@@ -274,7 +274,7 @@ CREATE TABLE IF NOT EXISTS stream_assignments (
 CREATE INDEX IF NOT EXISTS stream_assignments_by_member ON stream_assignments(topic,name,member_epoch,partition);
 CREATE TABLE IF NOT EXISTS leases(topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
     visible_at INTEGER NOT NULL, state TEXT NOT NULL, deferrals INTEGER NOT NULL DEFAULT 0,
-    wake_after INTEGER,
+    wake_after INTEGER, deferred INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(topic,name,offset));
 CREATE TABLE IF NOT EXISTS registered_queues (
     topic TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(topic,name)
@@ -304,6 +304,16 @@ fn migrate(db: &Connection) -> Result<()> {
     }
     if !db.column_exists(None, "leases", "wake_after")? {
         db.execute("ALTER TABLE leases ADD COLUMN wake_after INTEGER", [])?;
+    }
+    // Older timer-only deferrals cannot be distinguished from explicit retries.
+    // Only a retained control boundary proves the current delay was voluntary.
+    if !db.column_exists(None, "leases", "deferred")? {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE leases ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0;
+             UPDATE leases SET deferred=1 WHERE state='retry' AND wake_after IS NOT NULL;",
+        )?;
+        tx.commit()?;
     }
     let mut columns = db.prepare("SELECT name FROM pragma_table_info('records')")?;
     let existing = columns

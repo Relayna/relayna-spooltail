@@ -64,6 +64,20 @@
   </NativeSelect>
 {/snippet}
 
+{#if page === "tasks"}
+  <div class="activity-links" role="group" aria-label="Task activity">
+    {#each [["", "All events"], ["waiting", "Waiting for input"], ["feedback", "Feedback"], ["cancel", "Cancellation requests"]] as [key, label]}
+      <a aria-current={(applied.activity ?? "") === key ? "page" : undefined}
+        href={filterUrl("tasks", { task_id: view.task, activity: key })}>
+        {label}
+        {#if key === "waiting" && data?.waiting_input}
+          <span title={view.task ? "Current task" : "Distinct task IDs across all queues"}>{data.waiting_input.tasks}</span>
+        {/if}
+      </a>
+    {/each}
+  </div>
+{/if}
+
 <form id="search" class="filters" aria-label={"Filter " + pages[page]} onsubmit={submit} oninput={() => problem = ""}>
   <div class="filter-bar">
     <div class="filter-query">

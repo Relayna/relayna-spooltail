@@ -21,11 +21,21 @@ Use the search field and selector for a quick filter. Open **Filters** for more 
 | Tab | Available filters |
 | --- | --- |
 | Queues | Topic or group text, exact topic and group, delivery state and inclusive message count range. The percentage denominator covers all matching queues. Storage is broker-wide. |
-| Task explorer | Exact task ID, partial task or event ID, event status including custom values, topic, partition and inclusive offset range. Status belongs to each event. An exact task ID opens its timeline. |
+| Task explorer | Exact task ID, partial task or event ID, activity, work group, event status including custom values, topic, partition and inclusive offset range. Status belongs to each event. An exact task ID opens its timeline. |
 | Dead letters | Search reason, task, event, topic or group. Filter by presence of a reason, topic, group, partition and inclusive offset range. |
 | Consumers | Search topic, group or member. Filter stream assignments by topic, group, partition, assignment state, progress and minimum lag. A topic also scopes the chart. Other conditions leave retained message counts unchanged. |
 
 Filters run before pagination. A new query starts on page one. Task explorer uses an on-disk status index to find matching offsets before reading the events. When the dashboard starts on an existing volume, the broker indexes previously unindexed hot events in batches before accepting connections. This can lengthen the first startup. New events are searchable immediately. Later restarts only need to catch up on events written with the dashboard off or recovered from the journal, plus any unfinished partitioned batch (up to 1,023 events). The index stores a fingerprint of each status and verifies matches against the original event.
+
+## Find tasks waiting for input
+
+Select **View tasks** in the Overview banner or **Waiting for input** in Task explorer. Overview counts distinct task IDs across retained work. One task can have several deferred deliveries, including separate groups on the same message. Queue details links to each group’s waiting deliveries under **Delayed**. These deliveries already count toward queue depth. The **Waiting for input** shortcut keeps an exact task ID and starts a fresh activity view. Use **Filters** to narrow that view further.
+
+A worker signals a wait with [defer](workers.md#wait-for-user-input). This is the broker’s evidence of a wait. It cannot confirm that someone saw a question. An ordinary retry, a claimed task, an expired delay or an earlier deferral alone does not qualify. The timeline keeps the original event status and records deferrals and early wakes separately. The waiting list shows the current work groups, their cumulative deferrals and local eligibility times. For a message with more than 32 waiting groups, filter by group to inspect the rest.
+
+**Feedback or cancellation** means a matching control can make the work eligible before the fallback time. **Timer only** means the current deferral has no active control wake. Receipt of a control does not guarantee a worker has claimed the task, applied the feedback or completed a cancellation. Inspect the latest feedback link, **Feedback** or **Cancellation requests** to see retained events and payloads on the matching `.feedback` and `.cancel` topics. The dashboard uses the service naming convention for these shortcuts. Look up custom control topics using **All events** and the topic filter.
+
+On upgrade the broker adds a current-deferral flag to the lease table. Existing waits with a saved control boundary are recognized. Older timer-only deferrals cannot be distinguished reliably from retries, so they remain in **Delayed** until the next explicit deferral.
 
 ## Investigate a stuck task
 

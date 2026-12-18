@@ -767,3 +767,42 @@ test("task filters preserve exact-ID timelines, dead letter no-match state and a
   assert.deepEqual(tubeWidths(get("#partition-bars")),["25%","75%"]);
   assert.equal(calls.at(-1).url,"./api/consumers?state=assigned&topic=stock&min_lag=1");
 });
+
+test("active input waits link Overview and queue deliveries to the current task and feedback", async t => {
+  const { start, get, data, render, navigate, click } = dashboard(t);
+  const waiting_input = { tasks: 1, deliveries: 2 };
+  const work = { topic: "review.tasks", task_id: "T7", event_id: "start", offset: 12,
+    event: { status: "queued" }, leases: [{ state: "deferred", group: "alpha", generation: 2 }],
+    waits: [{ group: "alpha", deferrals: 2, eligible_at_ms: 10000, wake_on_control: true },
+      { group: "beta", deferrals: 1, eligible_at_ms: 20000, wake_on_control: false }],
+    latest_feedback: { topic: "review.feedback", event_id: "answer-1" } };
+  const feedback = { topic: "review.feedback", task_id: "T7", event_id: "answer-1", offset: 13,
+    event: { payload: { note: "<check>" } }, leases: [] };
+  const results = { items: [work], waiting_input };
+  data.set("./api/overview", { partitions: [0], stats: {}, samples: [], waiting_input });
+  data.set("./api/tasks?activity=waiting", results);
+  data.set("./api/tasks?task_id=T7", { items: [feedback, work], waiting_input });
+  data.set("./api/tasks?task_id=T7&activity=feedback&topic=review.feedback", { items: [feedback], waiting_input });
+  data.set("./api/queues", { items: [{ topic: work.topic, group: "alpha", queue_depth: 2,
+    delayed: 2, waiting_input: 1 }], total_queue_depth: 2 });
+  await start();
+  assert.match(text(get(".wait-banner")), /1 task waiting for input 2 deferred deliveries/);
+  await navigate(get(".wait-banner").hash);
+  assert.match(text(get(".wait-details")), /alpha.*2 deferrals.*Feedback or cancellation.*Fallback.*beta.*Timer only/);
+  const receipt = get(".wait-details a").hash;
+  await navigate(get(".waiting-list a").hash);
+  assert.match(text(get(".timeline-summary")), /Waiting for input.*View 2 deferred deliveries/);
+  assert.match(text(get(".timeline")), /Feedback.*answer-1.*queued.*Waiting for input.*Deferred/);
+  await navigate(receipt);
+  await click(".timeline", "Payload");
+  assert.match(get("#detail").textContent, /<check>/);
+  assert.equal(get("#detail check"), null);
+  await navigate("#queues");
+  assert.equal(get(".wait-link").hash, "#tasks?activity=waiting&topic=review.tasks&group=alpha");
+  await navigate("#tasks?activity=waiting");
+  data.set("./api/tasks?activity=waiting", { items: [], waiting_input: { tasks: 0, deliveries: 0 } });
+  get("#refresh").click();
+  await render();
+  assert.equal(get(".wait-details"), null);
+  assert.match(text(get("#content")), /No tasks are waiting/);
+});

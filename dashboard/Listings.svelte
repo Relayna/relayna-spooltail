@@ -6,10 +6,14 @@
   import Partitions from "./Partitions.svelte";
   import Status from "./Status.svelte";
   import Timeline from "./Timeline.svelte";
+  import WaitDetails from "./WaitDetails.svelte";
+  import { filterUrl } from "./filters.mjs";
   import Table from "./Table.svelte";
 
   let { view, data, page, next, previous, inspect, topic = $bindable() } = $props();
   let items = $derived(data?.items ?? []);
+  const activityTitles = { waiting: "Waiting for input", feedback: "Feedback received", cancel: "Cancellation requests" };
+  let activity = $derived(view.filters?.activity);
   let paged = $derived(page > 1 || data?.next != null);
 
 </script>
@@ -28,16 +32,29 @@
   {/if}
   <Card size="flush">
     <div class="row listing">
-      <h2 id="list-title">{view.task ? "Timeline · " + view.task : listTitles[view.page]}</h2>
+      <h2 id="list-title">{view.task ? "Timeline · " + view.task : activityTitles[activity] ?? listTitles[view.page]}</h2>
       {#if view.page === "dead-letters" && items.length}
         <small id="dead-summary">{deadSummary(items, paged)}</small>
       {:else if view.page === "queues"}
         <Button variant="outline" id="lookup" onclick={() => inspect("Inspect queue")}><svg aria-hidden="true"><use href="#i-search"/></svg> Inspect queue</Button>
       {/if}
     </div>
+    {#if view.task && data?.waiting_input?.deliveries && activity !== "waiting"}
+      <a class="timeline-summary" href={filterUrl("tasks", { task_id: view.task, activity: "waiting" })}>
+        <span><svg aria-hidden="true"><use href="#i-message"/></svg> Waiting for input</span>
+        <span>View {num(data.waiting_input.deliveries)} deferred {data.waiting_input.deliveries === 1 ? "delivery" : "deliveries"}
+          <svg aria-hidden="true"><use href="#i-arrow-right"/></svg></span>
+      </a>
+    {/if}
+    {#if activity === "waiting"}
+      <p class="activity-hint">These tasks were deferred by a worker. Feedback or cancellation can wake them early unless they’re marked “Timer only”.</p>
+    {:else if activity === "feedback" || activity === "cancel"}
+      <p class="activity-hint">{activity === "feedback" ? "Events on .feedback topics. Receipt does not confirm that a worker applied the input." : "Events on .cancel topics. Check the task timeline for the outcome."}</p>
+    {/if}
     <div id="content">
       {#if data && !items.length}
         <p class="empty">{page > 1 ? "No more results on this page."
+          : activity === "waiting" && data.waiting_input?.tasks === 0 ? "No tasks are waiting for input."
           : view.filters ? "No matches. Change a filter or clear all filters to see more results."
           : view.task ? "No retained events found for this task ID." : emptyMessages[view.page]}</p>
       {:else if items.length}
@@ -50,6 +67,11 @@
               {:else if i === 2}{num(q.ready)}
               {:else if i === 3}{num(q.leased)}
               {:else if i === 4}{num(q.delayed)}
+                {#if q.waiting_input}
+                  <a class="wait-link" href={filterUrl("tasks", { activity: "waiting", topic: q.topic, group: q.group })}>
+                    {num(q.waiting_input)} waiting for input
+                  </a>
+                {/if}
               {:else if i === 5}{#if q.dead_lettered}<Badge variant="warning">{num(q.dead_lettered)}</Badge>{:else}0{/if}
               {:else if i === 6}{age(q.oldest_ready_age_ms)}
               {:else}{num(q.retries_per_minute)}{/if}
@@ -94,12 +116,34 @@
           </Table>
         {:else if view.task}
           <Timeline {items} {inspect}/>
+        {:else if activity === "waiting"}
+          <ul class="waiting-list">
+            {#each items as t}
+              <li>
+                <div class="identity"><a href={taskUrl(t.task_id)}>{t.task_id}</a><small>{t.topic} · Offset {t.offset}</small></div>
+                <WaitDetails item={t}/>
+              </li>
+            {/each}
+          </ul>
+        {:else if activity === "feedback" || activity === "cancel"}
+          <ul class="waiting-list">
+            {#each items as t}
+              <li>
+                <div class="identity"><a href={taskUrl(t.task_id)}>{t.task_id}</a><small>{t.topic} · Offset {t.offset}</small></div>
+                <div class="control-info">
+                  <div class="identity"><strong>{activity === "feedback" ? "Feedback ID" : "Event ID"} · {t.event_id}</strong><small>{date(t.accepted_at_ms)}</small></div>
+                  <Button variant="outline" size="sm" aria-haspopup="dialog" onclick={() => inspect("Event payload", t.event)}>Payload</Button>
+                </div>
+              </li>
+            {/each}
+          </ul>
         {:else}
           <Table {items} headers={["Task", "Topic", "Status", "Partition", "Offset", "Accepted"]}>
             {#snippet children(t, i)}
               {#if i === 0}<a href={taskUrl(t.task_id)}>{t.task_id}</a>
               {:else if i === 1}{t.topic}
-              {:else if i === 2}<Status event={t.event}/>
+              {:else if i === 2}<Status item={t}/>
+                {#if t.waits?.length}<a class="wait-link" href={taskUrl(t.task_id)}>Waiting for input</a>{/if}
               {:else if i === 3}{t.partition ?? 0}
               {:else if i === 4}{t.offset}
               {:else}{date(t.accepted_at_ms)}{/if}

@@ -13,7 +13,7 @@ export const fields = {
     search("Search topic or group"),
     select("state", "Queue state", "All states", {
       active: "Has messages", empty: "Empty", ready: "Has ready work", leased: "Has leases",
-      delayed: "Has delayed work", dead: "Has dead letters", retrying: "Retried in last minute",
+      delayed: "Has delayed work", waiting: "Waiting for input", dead: "Has dead letters", retrying: "Retried in last minute",
     }),
     topic, group, number("min_depth", "Min messages"), number("max_depth", "Max messages"),
   ],
@@ -23,7 +23,10 @@ export const fields = {
       queued: "Queued", running: "Running", retrying: "Retrying", completed: "Completed",
       failed: "Failed", cancelled: "Cancelled", Event: "Event (no status)",
     }),
-    topic, partition, search("Task or event ID contains"), ...offsets,
+    select("activity", "Activity", "All activity", {
+      waiting: "Waiting for input", feedback: "Feedback", cancel: "Cancellation requests",
+    }),
+    topic, group, partition, search("Task or event ID contains"), ...offsets,
   ],
   "dead-letters": [
     search("Search reason, task, event, topic or group"),

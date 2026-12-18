@@ -24,6 +24,17 @@
     rows.reduce((sum, r) => sum + r.value, 0) <= count ? count : null);
 </script>
 
+{#if compact && data.waiting_input?.tasks > 0}
+  {@const waiting = data.waiting_input}
+  <a class="wait-banner" href="#tasks?activity=waiting">
+    <span class="wait-icon"><svg aria-hidden="true"><use href="#i-message"/></svg></span>
+    <span><strong>{num(waiting.tasks)} {waiting.tasks === 1 ? "task" : "tasks"} waiting for input</strong>
+      <small>{num(waiting.deliveries)} deferred {waiting.deliveries === 1 ? "delivery" : "deliveries"} · Included in delayed work</small>
+    </span>
+    <span class="wait-action">View tasks <svg aria-hidden="true"><use href="#i-arrow-right"/></svg></span>
+  </a>
+{/if}
+
 <Card id="queue-storage" aria-labelledby="storage-title">
   <div class="row chart-heading">
     <h2 id="storage-title"><svg aria-hidden="true"><use href="#i-hard-drive"/></svg> Storage utilization</h2>
