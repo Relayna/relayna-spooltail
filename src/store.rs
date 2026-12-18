@@ -273,7 +273,9 @@ CREATE TABLE IF NOT EXISTS stream_assignments (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS stream_assignments_by_member ON stream_assignments(topic,name,member_epoch,partition);
 CREATE TABLE IF NOT EXISTS leases(topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
-    visible_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(topic,name,offset));
+    visible_at INTEGER NOT NULL, state TEXT NOT NULL, deferrals INTEGER NOT NULL DEFAULT 0,
+    wake_after INTEGER,
+    PRIMARY KEY(topic,name,offset));
 CREATE TABLE IF NOT EXISTS registered_queues (
     topic TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(topic,name)
 ) WITHOUT ROWID;
@@ -294,6 +296,15 @@ CREATE TABLE IF NOT EXISTS dead_letter_redrives (
 ";
 
 fn migrate(db: &Connection) -> Result<()> {
+    if !db.column_exists(None, "leases", "deferrals")? {
+        db.execute(
+            "ALTER TABLE leases ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !db.column_exists(None, "leases", "wake_after")? {
+        db.execute("ALTER TABLE leases ADD COLUMN wake_after INTEGER", [])?;
+    }
     let mut columns = db.prepare("SELECT name FROM pragma_table_info('records')")?;
     let existing = columns
         .query_map([], |row| row.get::<_, String>(0))?
@@ -945,6 +956,8 @@ impl Store {
         partition: u32,
         write: Result<Address>,
     ) -> Result<Position> {
+        let task = frame.key()?.0;
+        let mut wake_topic = self.work.wake_topic(&frame.topic);
         let result = write.and_then(|address| {
             if let Some(offset) = frame.offset {
                 self.ensure_writable()?;
@@ -954,10 +967,10 @@ impl Store {
                 );
             }
             // The journal has already synced. For a single journal its order alone
-            // reproduces the assigned offsets. Lease completion and multi-journal
-            // publication still commit on the FULL-synchronous coordinator.
+            // reproduces the assigned offsets. Multi-journal publication and any
+            // lease changes (completion or wake) use the FULL-synchronous coordinator.
             let db = match (&mut self.single_journal_index, &frame.completion) {
-                (Some(index), None) => index,
+                (Some(index), None) if wake_topic.is_none() => index,
                 _ => &mut self.db,
             };
             let tx = db.transaction()?;
@@ -965,10 +978,14 @@ impl Store {
             if self.activity.is_some() {
                 crate::operations::index_status(&tx, self.split.is_some(), offset, &frame.event)?;
             }
+            if let Some(topic) = &wake_topic
+                && !crate::work::wake_deferred(&tx, topic, task, offset)?
+            {
+                wake_topic = None;
+            }
             tx.commit()?;
             Ok(Position { partition, offset })
         });
-        let task = frame.key()?.0;
         let cleanup = self
             .db
             .execute("DELETE FROM appending WHERE task=?", [task]);
@@ -986,6 +1003,9 @@ impl Store {
             self.claim_waiters.wake_all();
         } else {
             self.claim_waiters.appended(&frame.topic, partition);
+            if let Some(topic) = wake_topic {
+                self.claim_waiters.wake(&topic);
+            }
             // An in-flight completion fences the work offset in every group.
             // A different group may have started waiting behind that fence.
             // If both topics match, two offsets just became eligible for

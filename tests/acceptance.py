@@ -264,7 +264,15 @@ def subscriptions(broker):
     expect_http(409, lambda: settle(new, "ack"))
     retry = broker.request(work + "/claim", {"lease_ms": 30_000})
     settle(retry, "renew", 30_000)
-    settle(retry, "ack")
+    assert retry["deferrals"] == 0
+    for delay in (-1, 0, 3_600_001):
+        expect_http(400, lambda: settle(retry, "defer", delay))
+    settle(retry, "defer", 50)
+    expect_http(409, lambda: settle(retry, "defer", 50))
+    resumed = broker.request(work + "/claim", {"lease_ms": 30_000, "wait_ms": 2000})
+    assert resumed["record"] == retry["record"]
+    assert resumed["generation"] == retry["generation"] + 2 and resumed["deferrals"] == 1
+    settle(resumed, "ack")
     settle(b, "dead-letter")
     assert broker.request(work + "/claim", {"lease_ms": 30_000}) is None
     assert broker.request(audit + "/next")["offset"] == second
@@ -567,6 +575,7 @@ def cancellation_requests(broker, *, background_index=False):
 
 
 def websocket_control(broker):
+    broker.env["SPOOLTAIL_WAKE_DEFERRED"] = "1"
     broker.start()
     task = "translation"
     task_topic, status_topic, control_topic = (
@@ -599,6 +608,15 @@ def websocket_control(broker):
         broker.publish(task, "submitted", task_topic)
         lease = broker.request(work + "/claim", {"lease_ms": 30_000})
         assert lease is not None
+        broker.request(
+            work + "/settle",
+            {
+                "offset": lease["record"]["offset"],
+                "generation": lease["generation"],
+                "action": "defer",
+                "delay_ms": 60_000,
+            },
+        )
         expect_error(client, command | {"control_topic": status_topic}, 400)
         expect_error(client, command | {"payload": []}, 400)
         expect_error(client, command | {"task_topic": "unrelated.tasks"}, 404)
@@ -608,6 +626,7 @@ def websocket_control(broker):
         assert ws_event(foreign)["type"] == "ready"
         expect_error(foreign, command, 403)
     assert broker.request(history) == []
+    assert broker.request(work + "/claim", {"lease_ms": 30_000}) is None
 
     with broker.ws(origin=f"http://{broker.address}") as client, broker.ws() as worker:
         subscribe(client, task, topic=status_topic)
@@ -622,6 +641,10 @@ def websocket_control(broker):
         assert ws_event(worker) == {
             "type": "status", "topic": control_topic, "task_id": task, "data": event
         }
+        resumed = broker.request(work + "/claim", {"lease_ms": 30_000})
+        assert resumed["record"] == lease["record"] and resumed["deferrals"] == 1
+        assert resumed["generation"] == lease["generation"] + 2
+        lease = resumed
         broker.publish(task, "applied", status_topic, feedback_id=event["event_id"])
         replies = {reply["type"]: reply for reply in (ws_event(client), ws_event(client))}
         assert replies["status"]["data"]["feedback_id"] == event["event_id"]

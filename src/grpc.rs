@@ -57,6 +57,7 @@ impl Api {
             generation: claim.generation,
             lease_until_ms: claim.lease_until_ms,
             partition: claim.partition,
+            deferrals: claim.deferrals,
         }))
     }
 
@@ -364,6 +365,7 @@ impl Spooltail for Api {
             Ok(SettlementAction::Renew) => "renew",
             Ok(SettlementAction::Retry) => "retry",
             Ok(SettlementAction::DeadLetter) => "dead-letter",
+            Ok(SettlementAction::Defer) => "defer",
             _ => return Err(Status::invalid_argument("expected a settlement action")),
         };
         self.0

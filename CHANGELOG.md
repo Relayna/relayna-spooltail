@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-17
+
+- Pair broker 0.1.0 with the 0.1.0 Python client for deferred work. Helm chart 0.2.0 selects this broker by default.
+- Exercise restart recovery, idle delivery and stale settlement with the [deferred wake benchmark](docs/verify.md#deferred-work-at-scale).
+
+- Add [voluntary deferral](docs/workers.md#wait-for-user-input) over HTTP, gRPC and Python. Claims report the record's durable `deferrals` count for the work group. Deferred work releases lease capacity without increasing retry metrics.
+- Optionally [wake deferred work on feedback or cancellation](docs/workers.md#wake-on-feedback-or-cancellation) with `SPOOLTAIL_WAKE_DEFERRED=1`. The default remains timer-only.
+- Back up the entire offline volume before upgrading. The broker adds a `deferrals` column with a default of zero and a nullable `wake_after` offset to existing lease tables. Older brokers use positional lease inserts and cannot claim work on the upgraded volume.
+
 ## 0.0.9 - 2026-12-12
 
 ### Performance and correctness

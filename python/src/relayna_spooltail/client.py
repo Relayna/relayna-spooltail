@@ -87,6 +87,7 @@ class Lease:
     generation: int
     lease_until_ms: int
     partition: int = 0
+    deferrals: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +113,7 @@ class SettlementAction(IntEnum):
     RENEW = wire.SETTLEMENT_ACTION_RENEW
     RETRY = wire.SETTLEMENT_ACTION_RETRY
     DEAD_LETTER = wire.SETTLEMENT_ACTION_DEAD_LETTER
+    DEFER = wire.SETTLEMENT_ACTION_DEFER
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,12 +410,13 @@ class SpooltailClient:
             response.generation,
             response.lease_until_ms,
             response.partition,
+            response.deferrals,
         )
 
     async def settle(
         self, lease: Lease, action: SettlementAction, *, delay_ms: int = 0, reason: str | None = None
     ) -> None:
-        """Acknowledge, renew, retry, or dead-letter a lease."""
+        """Settle a lease. DEFER releases it for 1..3600000 ms without a retry."""
         request = wire.SettleRequest(
             topic=lease.topic,
             group=lease.group,

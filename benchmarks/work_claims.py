@@ -59,7 +59,8 @@ def run(args, size):
             # leases, on this disposable volume while the process is stopped.
             with closing(sqlite3.connect(directory / "index.sqlite")) as db:
                 db.execute(
-                    "INSERT INTO leases SELECT topic,'workers',offset,1,0,'done' FROM records"
+                    "INSERT INTO leases(topic,name,offset,generation,visible_at,state) "
+                    "SELECT topic,'workers',offset,1,0,'done' FROM records"
                 )
                 db.commit()
             broker.env["SPOOLTAIL_INDEX_MODE"] = args.mode

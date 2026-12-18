@@ -27,6 +27,7 @@ struct Quota {
 
 pub(crate) struct WorkPolicy {
     fair: bool,
+    wake_deferred: bool,
     pub(crate) lease_limits: bool,
     publish_limits: BTreeMap<String, Arc<Semaphore>>,
     started: Instant,
@@ -37,6 +38,7 @@ impl Default for WorkPolicy {
     fn default() -> Self {
         Self {
             fair: false,
+            wake_deferred: false,
             lease_limits: false,
             publish_limits: BTreeMap::new(),
             started: Instant::now(),
@@ -55,6 +57,12 @@ struct Counters {
 }
 
 pub(crate) fn configure(store: &mut Store) -> Result<()> {
+    match std::env::var("SPOOLTAIL_WAKE_DEFERRED") {
+        Ok(value) if value == "1" => store.enable_deferred_wakes()?,
+        Ok(value) if value == "0" => {}
+        Err(std::env::VarError::NotPresent) => {}
+        _ => anyhow::bail!("SPOOLTAIL_WAKE_DEFERRED must be 0 or 1"),
+    }
     let quotas: BTreeMap<String, Quota> = match std::env::var("SPOOLTAIL_SERVICE_QUOTAS") {
         Ok(value) => serde_json::from_str(&value)
             .context("SPOOLTAIL_SERVICE_QUOTAS must map services to quota objects")?,
@@ -100,6 +108,84 @@ pub(crate) fn configure(store: &mut Store) -> Result<()> {
         store.db.execute_batch(
             "CREATE INDEX IF NOT EXISTS active_lease_deadlines ON leases(visible_at) WHERE state='pending';",
         )?;
+    }
+    Ok(())
+}
+
+impl Store {
+    pub(crate) fn enable_deferred_wakes(&mut self) -> Result<()> {
+        self.db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS deferred_by_offset ON leases(topic,offset)
+             WHERE state='retry' AND wake_after IS NOT NULL;",
+        )?;
+        // Journal recovery (including the split index projection) precedes
+        // configuration. A synced control can survive a lost coordinator commit.
+        catch_up_deferred(&self.db, None)?;
+        self.work.wake_deferred = true;
+        Ok(())
+    }
+}
+
+impl WorkPolicy {
+    pub fn watches_controls(&self, topic: &str) -> bool {
+        self.wake_deferred && topic.ends_with(".tasks") && topic != ".tasks"
+    }
+
+    // Capture the published prefix, never a reserved split-index offset. A
+    // worker reads controls after claiming; renewals keep this boundary.
+    pub fn wake_boundary(&self, db: &Connection, topic: &str) -> Result<Option<i64>> {
+        if !self.watches_controls(topic) {
+            return Ok(None);
+        }
+        Ok(db
+            .prepare_cached("SELECT MAX(offset) FROM records")?
+            .query_row([], |row| row.get(0))?)
+    }
+
+    pub fn wake_topic(&self, topic: &str) -> Option<String> {
+        if !self.wake_deferred {
+            return None;
+        }
+        let service = topic
+            .strip_suffix(".feedback")
+            .or_else(|| topic.strip_suffix(".cancel"))?;
+        (!service.is_empty()).then(|| format!("{service}.tasks"))
+    }
+}
+
+// Called in the publication transaction. Only a voluntary deferral keeps
+// its claim boundary in the retry state, regardless of past deferral counts.
+pub(crate) fn wake_deferred(
+    tx: &Transaction<'_>,
+    topic: &str,
+    task: &str,
+    offset: i64,
+) -> Result<bool> {
+    let mut statement = tx.prepare_cached(
+        "UPDATE leases SET visible_at=0,wake_after=NULL
+         WHERE topic=?1 AND state='retry' AND wake_after IS NOT NULL AND wake_after<?3
+           AND offset IN (SELECT offset FROM records WHERE topic=?1 AND task=?2)",
+    )?;
+    Ok(statement.execute(params![topic, task, offset])? > 0)
+}
+
+// Close the race between the worker's last read and defer. On startup the
+// same check covers every armed deferral, including recovered journal tails.
+pub(crate) fn catch_up_deferred(db: &Connection, lease: Option<(&str, &str, i64)>) -> Result<()> {
+    let mut sql = String::from(
+        "UPDATE leases SET visible_at=0,wake_after=NULL
+         WHERE state='retry' AND wake_after IS NOT NULL AND EXISTS (
+            SELECT 1 FROM records w JOIN records c ON c.task=w.task
+            WHERE w.offset=leases.offset AND w.topic=leases.topic AND c.offset>leases.wake_after
+              AND c.topic IN (substr(w.topic,1,length(w.topic)-length('.tasks'))||'.feedback',
+                              substr(w.topic,1,length(w.topic)-length('.tasks'))||'.cancel'))",
+    );
+    if let Some((topic, group, offset)) = lease {
+        sql.push_str(" AND topic=? AND name=? AND offset=?");
+        db.prepare_cached(&sql)?
+            .execute(params![topic, group, offset])?;
+    } else {
+        db.execute(&sql, [])?;
     }
     Ok(())
 }
@@ -552,7 +638,7 @@ mod tests {
             work_fixture(dir.path())?;
             let mut store = Store::open_mode(dir.path(), Some(mode))?;
             store.db.execute_batch(
-                "INSERT INTO leases
+                "INSERT INTO leases(topic,name,offset,generation,visible_at,state)
                  SELECT topic,'workers',offset,1,0,'done' FROM records;
                  UPDATE leases SET state='pending' WHERE offset=1;
                  UPDATE leases SET state='retry',visible_at=9223372036854775807 WHERE offset=2;

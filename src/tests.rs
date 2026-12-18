@@ -396,6 +396,231 @@ fn delayed_retry_has_no_active_completion_lease() -> Result<()> {
 }
 
 #[test]
+fn deferred_wakes_require_opt_in_and_a_new_control_for_the_same_task() -> Result<()> {
+    let topic = "team.translate.tasks";
+    for enabled in [false, true] {
+        let dir = tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        if enabled {
+            store.enable_deferred_wakes()?;
+        }
+        let offset = store.append(topic, record("queued"))?;
+        let feedback = "team.translate.feedback";
+        let previous = store.append(feedback, record("previous"))?;
+        for group in ["workers", "other", "active"] {
+            let lease = store.claim(topic, group, 60_000, None)?.unwrap();
+            if group != "active" {
+                store.settle(topic, group, offset, lease.generation, "defer", 60_000)?;
+            }
+        }
+        assert_eq!(store.append(feedback, record("previous"))?, previous);
+        store.append(feedback, json!({"task_id":"T8","event_id":"other"}))?;
+        for unrelated in [
+            "translate.feedback",
+            "team.translate.status",
+            "team.translate.cancelled",
+        ] {
+            store.append(unrelated, record("ignored"))?;
+        }
+        assert!(store.claim(topic, "workers", 60_000, None)?.is_none());
+        store.append(feedback, record("new"))?;
+        assert!(store.claim(topic, "active", 60_000, None)?.is_none());
+        store.settle(topic, "active", offset, 1, "ack", 0)?;
+        for group in ["workers", "other"] {
+            let resumed = store.claim(topic, group, 60_000, None)?;
+            if !enabled {
+                assert!(resumed.is_none());
+                continue;
+            }
+            let claim = resumed.unwrap();
+            assert_eq!(
+                (claim.record.offset, claim.generation, claim.deferrals),
+                (offset, 3, 1)
+            );
+            let stale = store.settle(topic, group, offset, 1, "ack", 0).unwrap_err();
+            assert!(matches!(
+                stale.downcast_ref::<Problem>(),
+                Some(Problem::StaleLease(_))
+            ));
+            store.settle(topic, group, offset, claim.generation, "retry", 60_000)?;
+        }
+        // A previous deferral must never make an explicit retry interruptible.
+        store.append("team.translate.cancel", record("cancel"))?;
+        assert!(store.claim(topic, "workers", 60_000, None)?.is_none());
+        let stats = store.work_stats(topic, "workers", None, None)?;
+        assert_eq!(
+            (stats.delayed, stats.retries_total),
+            (1, u64::from(enabled))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn controls_during_a_lease_survive_renewal_and_restart_without_repeated_wakes() -> Result<()> {
+    for mode in ["shared", "partitioned"] {
+        let dir = tempdir()?;
+        let mut store = Store::open_mode(dir.path(), Some(mode))?;
+        store.enable_deferred_wakes()?;
+        let topic = "translate.tasks";
+        let offset = store.append(topic, record("queued"))?;
+        let lease = store.claim(topic, "g", 60_000, None)?.unwrap();
+        let control = store.append("translate.feedback", record("input"))?;
+        store.settle(topic, "g", offset, lease.generation, "renew", 60_000)?;
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        store.enable_deferred_wakes()?;
+        store.settle(topic, "g", offset, lease.generation, "defer", 60_000)?;
+        let resumed = store.claim(topic, "g", 60_000, None)?.unwrap();
+        assert_eq!(resumed.deferrals, 1);
+        store.settle(topic, "g", offset, resumed.generation, "defer", 60_000)?;
+        assert_eq!(
+            store.append("translate.feedback", record("input"))?,
+            control
+        );
+        assert!(store.claim(topic, "g", 60_000, None)?.is_none());
+
+        // Crash after journal sync, before publishing the control and its wake.
+        let mut frame = Frame::new("translate.feedback".into(), record("next"), None)?;
+        let Prepared::Write(body) = store.prepare_append(&mut frame, 0)? else {
+            panic!("expected new feedback");
+        };
+        store.journal(0)?.blocking_lock().write(&body)?;
+        assert!(store.claim(topic, "g", 60_000, None)?.is_none());
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        store.enable_deferred_wakes()?;
+        assert_eq!(store.recovered_frames, 1);
+        let replay = store.page("translate.feedback", "T7", control)?;
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].event, record("next"));
+        let claim = store.claim(topic, "g", 60_000, None)?.unwrap();
+        assert_eq!(
+            (claim.record.offset, claim.generation, claim.deferrals),
+            (offset, 5, 2)
+        );
+        assert_eq!(store.work_stats(topic, "g", None, None)?.retries_total, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_wakes_a_waiting_worker_on_the_current_partition() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempdir()?;
+    let mut store = Store::open_mode(dir.path(), Some("partitioned"))?;
+    store.configure_index_batch_size(8)?;
+    store.enable_deferred_wakes()?;
+    let topic = "translate.tasks";
+    let offset = store.append(topic, record("queued"))?;
+    let lease = store.claim(topic, "g", 60_000, None)?.unwrap();
+    store.settle(topic, "g", offset, lease.generation, "defer", 60_000)?;
+    store.ensure_partition(1)?;
+    store.move_task("T7", 0, 1)?;
+    let broker = Broker::new(store);
+    let worker = broker.clone();
+    let waiting = tokio::spawn(async move {
+        worker
+            .claim_work(topic.into(), "g".into(), 60_000, Some(1), 10_000)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while broker
+            .store
+            .lock()
+            .unwrap()
+            .claim_waiters
+            .waiting()
+            .next()
+            .is_none()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    request_cancellation(
+        broker.clone(),
+        topic.into(),
+        "T7".into(),
+        CancellationTopics {
+            status_topic: "translate.status".into(),
+            cancel_topic: "translate.cancel".into(),
+        },
+    )
+    .await?;
+    let claim = tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await???
+        .unwrap();
+    assert_eq!(
+        (claim.record.offset, claim.partition, claim.generation),
+        (offset, 1, 3)
+    );
+    Ok(())
+}
+
+#[test]
+fn deferrals_survive_restart_and_are_scoped_to_a_group_and_redrive() -> Result<()> {
+    for mode in ["shared", "partitioned"] {
+        let dir = tempdir()?;
+        let mut store = Store::open_mode(dir.path(), Some(mode))?;
+        let offset = store.append("work", record("queued"))?;
+        let first = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((first.generation, first.deferrals), (1, 0));
+        store.settle("work", "workers", offset, first.generation, "defer", 1)?;
+        drop(store);
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let mut store = Store::open(dir.path())?;
+        let other = store.claim("work", "other", 60_000, None)?.unwrap();
+        assert_eq!((other.generation, other.deferrals), (1, 0));
+        let next = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((next.generation, next.deferrals), (3, 1));
+        for (action, delay) in [("ack", 0), ("renew", 1000), ("defer", 1)] {
+            let err = store
+                .settle("work", "workers", offset, first.generation, action, delay)
+                .unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<Problem>(),
+                Some(Problem::StaleLease(_))
+            ));
+        }
+        store.settle("work", "workers", offset, next.generation, "retry", 0)?;
+        let retry = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((retry.generation, retry.deferrals), (5, 1));
+        store.settle(
+            "work",
+            "workers",
+            offset,
+            retry.generation,
+            "dead-letter",
+            0,
+        )?;
+        store.redrive_dead_letter("work", "workers", offset, retry.generation)?;
+        let redriven = store.claim("work", "workers", 60_000, None)?.unwrap();
+        assert_eq!((redriven.generation, redriven.deferrals), (6, 0));
+        store.settle(
+            "work",
+            "workers",
+            offset,
+            redriven.generation,
+            "defer",
+            3_600_000,
+        )?;
+        let stats = store.work_stats("work", "workers", None, None)?;
+        assert_eq!((stats.delayed, stats.leased, stats.ready), (1, 0, 0));
+        assert_eq!((stats.retries_total, stats.retries_per_minute), (1, 1));
+        assert_eq!(stats.expired_lease_redeliveries_total, 0);
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert!(store.claim("work", "workers", 60_000, None)?.is_none());
+        assert_eq!(store.work_stats("work", "workers", None, None)?.delayed, 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn torn_completion_preserves_the_lease_and_publishes_nothing() -> Result<()> {
     let dir = tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -939,7 +1164,8 @@ fn opens_legacy_index_without_rewriting_offsets_or_progress() -> Result<()> {
          CREATE TABLE leases (topic TEXT, name TEXT, offset INTEGER, generation INTEGER NOT NULL,
             visible_at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(topic,name,offset));
          INSERT INTO cursors VALUES('work','audit',41);
-         INSERT INTO leases VALUES('work','workers',41,3,9223372036854775807,'pending');",
+         INSERT INTO leases VALUES('work','workers',41,3,9223372036854775807,'pending');
+         INSERT INTO leases VALUES('work','other',41,2,0,'retry');",
     )?;
     db.execute(
         "INSERT INTO records VALUES(41,'work','T7','queued',0,0,?)",
@@ -951,6 +1177,9 @@ fn opens_legacy_index_without_rewriting_offsets_or_progress() -> Result<()> {
     assert_eq!(store.recovered_frames, 0);
     assert_eq!(store.read(41)?.event, event);
     assert!(store.group_next("work", "audit", None)?.is_none());
+    let migrated = store.claim("work", "other", 60_000, None)?.unwrap();
+    assert_eq!((migrated.generation, migrated.deferrals), (3, 0));
+    store.settle("work", "other", 41, migrated.generation, "defer", 1000)?;
     store.ensure_partition(1)?;
     store.move_task("T7", 0, 1)?;
     let lease = WorkLease {

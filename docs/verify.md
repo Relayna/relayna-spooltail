@@ -32,6 +32,7 @@ git status --short --untracked-files=all -- python/src/relayna_spooltail/_wire
 uv build --project python
 uv run --python 3.11 --script tests/acceptance.py --events 800000
 SPOOLTAIL_INDEX_MODE=partitioned uv run --python 3.11 --script tests/acceptance.py --events 1000
+uv run --python 3.11 --script tests/deferred_wake.py --tasks 32
 uv run --python 3.13 --script tests/grpc_acceptance.py
 (cd dashboard && bun install --frozen-lockfile --ignore-scripts && bun run build && bun run test)
 node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs
@@ -43,6 +44,24 @@ uv run --project python --locked --no-editable python tests/python_sdk_acceptanc
 ```
 
 Regenerating the Python gRPC bindings should leave `git status` empty for the `_wire` directory. The acceptance drivers create temporary data directories and start real broker processes on loopback. The gRPC and Python SDK drivers use OpenSSL to create a test identity. The SDK driver checks task completion, replay gaps, and SSE resume after restart. Use `--events 1000` for a quick HTTP acceptance run.
+
+## Deferred work at scale
+
+Run the full acceptance workload with a normal release binary or an already built local Docker image containing that binary. The image must use the repository Dockerfile's entry point, writable data directory and port 7474. Use the checkout that produced the image. The driver enables [control-triggered wakes](workers.md#wake-on-feedback-or-cancellation) and the dashboard on its own disposable broker. It never connects to a supplied broker address. CI uses a 32-task smoke test.
+
+```sh
+uv run --python 3.11 --script tests/deferred_wake.py --tasks 2000
+uv run --python 3.11 --script tests/deferred_wake.py --tasks 2000 --mode partitioned
+uv run --python 3.11 --script tests/deferred_wake.py --tasks 2000 --image spooltail:local
+```
+
+The binary uses a temporary directory and a loopback listener. Docker uses a fresh container on a dedicated network, a random loopback host port, one CPU, 384 MiB of memory and a 128 PID limit. It does no pulls or builds. The driver kills and restarts the same writer on its own data and removes test resources on exit. Run one trial at a time. A hard process kill tests recovery of acknowledged writes, without simulating power loss.
+
+The default run parks 2,000 distinct jobs with a one-hour fallback. Three one-second blocking claims must return empty without reading payloads. Unrelated task and service controls must leave every job delayed. Separate probes check controls before and concurrent with deferral, a feedback/cancellation race, stale acknowledgements, recovery of two unclaimed wakes and duplicate receipts after re-parking. All original jobs must still be delayed after restart.
+
+The driver shuffles the original IDs with seed 42 and alternates WebSocket feedback and HTTP cancellation. For each task it waits for the dashboard to report one blocked claim, sends one control, verifies the resumed record, generation and deferral count, reads the control, completes the task and checks terminal history. A wrong lease, missed wake, unexpected retry, unprocessed task or other failed assertion exits nonzero. The queue must end empty before any fallback timer expires.
+
+JSON output reports nearest-rank wake percentiles from client dispatch to receipt of the claim. Parking throughput includes publish, claim and defer. Drain throughput includes waiter registration, dashboard checks, control delivery, history reads and completion. Restart timing includes the kill, startup, reconnect and first queue check. These are serial end-to-end measurements with the dashboard enabled. Record image identity, mode and machine load when comparing trials. Use separate load tests to size concurrent clients or estimate saturation.
 
 ## Packed journal recovery
 
