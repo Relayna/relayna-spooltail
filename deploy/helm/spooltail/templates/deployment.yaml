@@ -49,7 +49,15 @@ spec:
             - name: SPOOLTAIL_GRPC_LISTEN
               value: 0.0.0.0:7443
             - name: SPOOLTAIL_GRPC_TLS
-              value: "off"
+              value: {{ ternary "on" "off" (not (empty .Values.bridgeSecretName)) | quote }}
+            {{- if .Values.bridgeSecretName }}
+            - name: SPOOLTAIL_GRPC_TLS_CERT
+              value: /etc/spooltail/bridge/tls.crt
+            - name: SPOOLTAIL_GRPC_TLS_KEY
+              value: /etc/spooltail/bridge/tls.key
+            - name: SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE
+              value: /etc/spooltail/bridge/checkpoints.json
+            {{- end }}
             {{- if (.Values.dashboard | default dict).enabled }}
             - name: SPOOLTAIL_DASHBOARD
               value: "1"
@@ -80,7 +88,22 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if .Values.bridgeSecretName }}
+            - name: bridge
+              mountPath: /etc/spooltail/bridge
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- with .Values.bridgeSecretName }}
+        - name: bridge
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288  # 0440
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: checkpoints.json, path: checkpoints.json}
+        {{- end }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" .Release.Name) | quote }}

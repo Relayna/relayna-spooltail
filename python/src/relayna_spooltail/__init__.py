@@ -9,6 +9,7 @@ from .audit import (
     AuditTimeline,
 )
 from .client import (
+    BrokerCapabilities,
     BrokerStats,
     ConflictError,
     CursorGapError,
@@ -20,6 +21,7 @@ from .client import (
     Record,
     ReplayBatch,
     SettlementAction,
+    SpooltailCheckpointStore,
     SpooltailClient,
     SpooltailError,
     StaleLeaseError,
@@ -39,6 +41,7 @@ __all__ = [
     "AuditPage",
     "AuditStore",
     "AuditTimeline",
+    "BrokerCapabilities",
     "BrokerStats",
     "ConflictError",
     "CursorGapError",
@@ -52,6 +55,7 @@ __all__ = [
     "Record",
     "ReplayBatch",
     "SettlementAction",
+    "SpooltailCheckpointStore",
     "SpooltailClient",
     "SpooltailError",
     "StaleLeaseError",

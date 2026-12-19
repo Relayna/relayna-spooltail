@@ -18,7 +18,10 @@ use tonic::{
     },
 };
 
+mod checkpoints;
 mod replay;
+#[cfg(test)]
+mod tests;
 
 mod wire {
     tonic::include_proto!("spooltail.v1");
@@ -36,7 +39,7 @@ use wire::{
     TopicReplayRequest,
 };
 
-struct Api(Broker);
+struct Api(Broker, checkpoints::Credentials);
 
 impl Api {
     async fn claim_response(
@@ -178,6 +181,97 @@ fn encode_membership(member: StreamMembership) -> wire::StreamMembership {
 impl Spooltail for Api {
     async fn ping(&self, _: Request<Empty>) -> Result<Response<Empty>, Status> {
         Ok(Response::new(Empty {}))
+    }
+
+    async fn get_capabilities(
+        &self,
+        _: Request<Empty>,
+    ) -> Result<Response<wire::Capabilities>, Status> {
+        let deferred_wakes = self
+            .0
+            .run(|s| Ok(s.work.wake_deferred))
+            .await
+            .map_err(status)?;
+        Ok(Response::new(wire::Capabilities {
+            version: env!("CARGO_PKG_VERSION").into(),
+            counted_deferral: true,
+            deferred_wakes,
+            private_checkpoints: self.1.enabled(),
+            fenced_progress: true,
+        }))
+    }
+
+    async fn read_checkpoint(
+        &self,
+        request: Request<wire::CheckpointKey>,
+    ) -> Result<Response<wire::CheckpointValue>, Status> {
+        self.1
+            .authorize(request.metadata(), &request.get_ref().namespace)?;
+        let key = request.into_inner();
+        let value = self
+            .0
+            .run(move |s| s.read_checkpoint(&key.namespace, &key.key))
+            .await
+            .map_err(status)?;
+        Ok(Response::new(wire::CheckpointValue { value }))
+    }
+
+    async fn compare_and_set_checkpoint(
+        &self,
+        request: Request<wire::CheckpointUpdate>,
+    ) -> Result<Response<wire::CheckpointResult>, Status> {
+        let (metadata, _, update) = request.into_parts();
+        let key = update
+            .key
+            .ok_or_else(|| Status::invalid_argument("missing checkpoint key"))?;
+        self.1.authorize(&metadata, &key.namespace)?;
+        let applied = self
+            .0
+            .run(move |s| {
+                s.compare_and_set_checkpoint(
+                    &key.namespace,
+                    &key.key,
+                    update.expected.as_deref(),
+                    &update.value,
+                )
+            })
+            .await
+            .map_err(status)?;
+        Ok(Response::new(wire::CheckpointResult { applied }))
+    }
+
+    async fn publish_progress(
+        &self,
+        request: Request<wire::ProgressRequest>,
+    ) -> Result<Response<Offset>, Status> {
+        let q = request.into_inner();
+        let progress = q
+            .status
+            .ok_or_else(|| Status::invalid_argument("missing progress event"))?;
+        let event = decode(&progress.event_json).map_err(status)?;
+        if progress.topic == q.topic
+            || progress.owner_service.is_some()
+            || event["status"].as_str().is_none_or(|s| s.trim().is_empty())
+            || store::terminal_status(&event)
+        {
+            return Err(Status::invalid_argument(
+                "expected a nonterminal status on a separate topic",
+            ));
+        }
+        let mut frame = store::Frame::new(progress.topic, event, None).map_err(status)?;
+        frame.progress = Some(WorkLease {
+            topic: q.topic,
+            group: q.group,
+            offset: q.offset,
+            generation: q.generation,
+        });
+        let position = crate::publish_frame(self.0.clone(), frame, None, None)
+            .await
+            .map_err(status)?;
+        Ok(Response::new(Offset {
+            offset: position.offset,
+            partition: position.partition,
+        }))
     }
 
     async fn latest(&self, request: Request<Task>) -> Result<Response<Record>, Status> {
@@ -690,8 +784,8 @@ impl Spooltail for Api {
     }
 }
 
-fn service(broker: Broker) -> SpooltailServer<Api> {
-    SpooltailServer::new(Api(broker))
+fn service(broker: Broker, credentials: checkpoints::Credentials) -> SpooltailServer<Api> {
+    SpooltailServer::new(Api(broker, credentials))
         .max_decoding_message_size(2 * 1024 * 1024)
         // The store allows up to 64 frames of 1 MiB per history page.
         .max_encoding_message_size(70 * 1024 * 1024)
@@ -709,17 +803,25 @@ pub struct Listener {
     tls: bool,
 }
 
-pub const SETTINGS: [&str; 4] = [
+pub const SETTINGS: [&str; 5] = [
     "SPOOLTAIL_GRPC_LISTEN",
     "SPOOLTAIL_GRPC_TLS_CERT",
     "SPOOLTAIL_GRPC_TLS_KEY",
     "SPOOLTAIL_GRPC_TLS",
+    "SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE",
 ];
 
 impl Listener {
     pub async fn bind_from_env(broker: Broker) -> Result<Option<Self>> {
-        let [addr, cert, key, mode] = SETTINGS.map(std::env::var_os);
-        if addr.is_none() && cert.is_none() && key.is_none() && mode.is_none() {
+        Self::bind(broker, SETTINGS.map(std::env::var_os)).await
+    }
+
+    async fn bind(
+        broker: Broker,
+        settings: [Option<std::ffi::OsString>; 5],
+    ) -> Result<Option<Self>> {
+        let [addr, cert, key, mode, keys] = settings;
+        if addr.is_none() && cert.is_none() && key.is_none() && mode.is_none() && keys.is_none() {
             return Ok(None);
         }
         let tls = match mode.as_deref() {
@@ -753,7 +855,8 @@ impl Listener {
                 );
             }
         }
-        let server = builder.add_service(service(broker));
+        let credentials = checkpoints::Credentials::load(keys.as_deref().map(Path::new), tls)?;
+        let server = builder.add_service(service(broker, credentials));
         let listener = TcpListener::bind(addr)
             .await
             .context("bind gRPC TCP listener")?;
@@ -784,7 +887,7 @@ pub async fn serve_benchmark(broker: Broker, addr: &str) -> Result<()> {
     if let Some((cert, key)) = crate::bench_tls::identity_files()? {
         builder = builder.tls_config(tls_config(&cert, &key)?)?;
     }
-    let server = builder.add_service(service(broker));
+    let server = builder.add_service(service(broker, checkpoints::Credentials::default()));
     #[cfg(unix)]
     if let Some(path) = addr.strip_prefix("unix:") {
         let listener = tokio::net::UnixListener::bind(path).context("bind gRPC Unix socket")?;

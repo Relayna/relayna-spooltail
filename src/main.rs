@@ -810,6 +810,7 @@ Environment
   SPOOLTAIL_GRPC_LISTEN      Optional gRPC address (TLS enabled by default)
   SPOOLTAIL_GRPC_TLS_CERT    PEM certificate chain
   SPOOLTAIL_GRPC_TLS_KEY     PEM private key
+  SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE  Private checkpoint namespace tokens (TLS only)
   SPOOLTAIL_DASHBOARD        Set to 1 to serve /dashboard/ for trusted operators
   SPOOLTAIL_WAKE_DEFERRED    Set to 1 to wake deferred .tasks on .feedback or .cancel
 

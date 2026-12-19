@@ -41,6 +41,26 @@ class SpooltailStub(object):
                 request_serializer=spooltail__pb2.Empty.SerializeToString,
                 response_deserializer=spooltail__pb2.Empty.FromString,
                 _registered_method=True)
+        self.GetCapabilities = channel.unary_unary(
+                '/spooltail.v1.Spooltail/GetCapabilities',
+                request_serializer=spooltail__pb2.Empty.SerializeToString,
+                response_deserializer=spooltail__pb2.Capabilities.FromString,
+                _registered_method=True)
+        self.ReadCheckpoint = channel.unary_unary(
+                '/spooltail.v1.Spooltail/ReadCheckpoint',
+                request_serializer=spooltail__pb2.CheckpointKey.SerializeToString,
+                response_deserializer=spooltail__pb2.CheckpointValue.FromString,
+                _registered_method=True)
+        self.CompareAndSetCheckpoint = channel.unary_unary(
+                '/spooltail.v1.Spooltail/CompareAndSetCheckpoint',
+                request_serializer=spooltail__pb2.CheckpointUpdate.SerializeToString,
+                response_deserializer=spooltail__pb2.CheckpointResult.FromString,
+                _registered_method=True)
+        self.PublishProgress = channel.unary_unary(
+                '/spooltail.v1.Spooltail/PublishProgress',
+                request_serializer=spooltail__pb2.ProgressRequest.SerializeToString,
+                response_deserializer=spooltail__pb2.Offset.FromString,
+                _registered_method=True)
         self.Latest = channel.unary_unary(
                 '/spooltail.v1.Spooltail/Latest',
                 request_serializer=spooltail__pb2.Task.SerializeToString,
@@ -202,6 +222,30 @@ class SpooltailServicer(object):
     """Missing associated documentation comment in .proto file."""
 
     def Ping(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetCapabilities(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ReadCheckpoint(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CompareAndSetCheckpoint(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def PublishProgress(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -401,6 +445,26 @@ def add_SpooltailServicer_to_server(servicer, server):
                     request_deserializer=spooltail__pb2.Empty.FromString,
                     response_serializer=spooltail__pb2.Empty.SerializeToString,
             ),
+            'GetCapabilities': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetCapabilities,
+                    request_deserializer=spooltail__pb2.Empty.FromString,
+                    response_serializer=spooltail__pb2.Capabilities.SerializeToString,
+            ),
+            'ReadCheckpoint': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReadCheckpoint,
+                    request_deserializer=spooltail__pb2.CheckpointKey.FromString,
+                    response_serializer=spooltail__pb2.CheckpointValue.SerializeToString,
+            ),
+            'CompareAndSetCheckpoint': grpc.unary_unary_rpc_method_handler(
+                    servicer.CompareAndSetCheckpoint,
+                    request_deserializer=spooltail__pb2.CheckpointUpdate.FromString,
+                    response_serializer=spooltail__pb2.CheckpointResult.SerializeToString,
+            ),
+            'PublishProgress': grpc.unary_unary_rpc_method_handler(
+                    servicer.PublishProgress,
+                    request_deserializer=spooltail__pb2.ProgressRequest.FromString,
+                    response_serializer=spooltail__pb2.Offset.SerializeToString,
+            ),
             'Latest': grpc.unary_unary_rpc_method_handler(
                     servicer.Latest,
                     request_deserializer=spooltail__pb2.Task.FromString,
@@ -584,6 +648,114 @@ class Spooltail(object):
             '/spooltail.v1.Spooltail/Ping',
             spooltail__pb2.Empty.SerializeToString,
             spooltail__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetCapabilities(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/GetCapabilities',
+            spooltail__pb2.Empty.SerializeToString,
+            spooltail__pb2.Capabilities.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReadCheckpoint(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/ReadCheckpoint',
+            spooltail__pb2.CheckpointKey.SerializeToString,
+            spooltail__pb2.CheckpointValue.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CompareAndSetCheckpoint(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/CompareAndSetCheckpoint',
+            spooltail__pb2.CheckpointUpdate.SerializeToString,
+            spooltail__pb2.CheckpointResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def PublishProgress(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/PublishProgress',
+            spooltail__pb2.ProgressRequest.SerializeToString,
+            spooltail__pb2.Offset.FromString,
             options,
             channel_credentials,
             insecure,

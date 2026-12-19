@@ -717,9 +717,9 @@ impl Store {
             "UPDATE leases SET state=?1,visible_at=?2,generation=generation+?3,
                  deferrals=deferrals+?4,deferred=?4,wake_after=CASE WHEN ?5 THEN wake_after END
              WHERE topic=? AND name=? AND offset=? AND generation=? AND visible_at>? AND state='pending'
-               AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=?)",
+               AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=? AND (progress=0 OR NOT ?))",
             params![target, now + delay_ms, target == "retry", action == "defer",
-                    watch || action == "renew", topic, group, offset, generation, now, offset],
+                    watch || action == "renew", topic, group, offset, generation, now, offset, action == "renew"],
         )?;
         if changed == 0 {
             return Err(Problem::StaleLease("lease expired, settled or superseded").into());

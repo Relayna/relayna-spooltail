@@ -14,7 +14,11 @@ persistence:
   # Size, storageClassName and keep apply only to chart-managed claims.
   existingClaim: ""
 
-# Opt in only on a trusted network. The broker has no built-in authentication.
+# Name of an existing Secret with tls.crt, tls.key and checkpoints.json.
+# Set this to enable TLS and private gRPC checkpoints. Never put tokens in values.
+bridgeSecretName: ""
+
+# Opt in only on a trusted network. The dashboard has no built-in authentication.
 dashboard:
   enabled: false
 

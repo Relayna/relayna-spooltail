@@ -12,6 +12,56 @@ Configure a work topic, a status topic, and one shared worker group per task ser
 
 The SDK publishes a single work event for each task ID. Concurrent publishes of identical content return the same offset. If a retry uses a new server-generated timestamp, the broker reports a content conflict. A service using a single work event per task can use `Latest` on the work topic to compare the original request with the stored event. When a worker loses its lease, another worker in the same group can reclaim the work. The broker fences stale completion and writes the active claim's terminal result atomically.
 
+## Private Bridge checkpoints
+
+Spooltail 0.3.0 and its matching Python client can store [Relayna Bridge 1.19.0](https://github.com/Relayna/relayna-sdk/blob/sdk-v1.19.0/docs/bridge.md) state on the same volume as work and history. Use this option for a new service. Existing Redis records do not migrate automatically. Keep existing workers and their recovery store together until all outstanding tasks are resolved.
+
+1. [Enable gRPC with TLS](#enable-grpc). Create a protected JSON file mapping each checkpoint namespace to a separate random token. For a single namespace, run the following command in a private, empty directory outside the checkout. The file is created exclusively.
+
+    ```sh
+    (umask 077 && python3 -c 'import json, secrets; json.dump({"reports": secrets.token_urlsafe(32)}, open("checkpoints.json", "x"))')
+    ```
+
+2. Set `SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE` to the absolute path before starting the broker. Without this setting private checkpoints are disabled. A plaintext listener with this setting fails startup. The broker loads the file once. Restart the broker and update clients to rotate tokens.
+3. Give the worker or authorized service process only its own token. Keep the credential file, data directory and backups private. A token grants read and write access to **all keys in its namespace**. Other broker APIs, including task history and the dashboard, still require a trusted network. Never publish credentials or job handles as events.
+4. Install the matching Spooltail wheel with the Relayna SDK's `spooltail` extra. For SDK 1.19.0 configure `SPOOLTAIL_TARGET` and `spooltail_tls=True` on the Bridge service. With a private CA set `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` before starting Python. Use the same settings for replacement workers.
+
+Inside an async worker, keep the client open for the entire Bridge lifespan. Supply the existing operation settings and callbacks in `job_options`.
+
+```python
+import os
+from pathlib import Path
+from relayna.bridge import JobBridge
+from relayna_spooltail import SpooltailCheckpointStore, SpooltailClient
+
+
+async def run_job_worker(job_options):
+    async with SpooltailClient(os.environ["SPOOLTAIL_TARGET"]) as client:
+        caps = await client.get_capabilities()
+        if not (caps.private_checkpoints and caps.counted_deferral):
+            raise RuntimeError("Broker lacks private checkpoints or counted deferral")
+        store = SpooltailCheckpointStore(
+            client, namespace="reports",
+            token=Path(os.environ["REPORTS_TOKEN_FILE"]).read_text().strip(),
+        )
+        job = JobBridge(
+            backend="spooltail", spooltail_tls=True, checkpoints=store, **job_options
+        )
+        async with job.service, job:
+            await job.service.run_forever(job.handle)
+```
+
+`REPORTS_TOKEN_FILE` in this example contains only the raw token. Pass the same adapter to `EffectBridge` or `SSEBridge` as `checkpoints=`, or to the MCP task server as `owners=`. For effects, use the same checkpoint namespace in the API and worker so cancellation competes with dispatch. A missing or stale backup can erase evidence of dispatch. Reconcile uncertain writes before resuming.
+
+### Storage and delivery guarantees
+
+- `ReadCheckpoint` and `CompareAndSetCheckpoint` take a namespace and a key. Provide the namespace token as gRPC `authorization` metadata using the Bearer scheme. Namespaces follow the normal 256-byte identifier limit. Keys are 1–1,024 UTF-8 bytes without control characters. Values are opaque strings up to 900 KiB each. Tokens must be 32–256 printable ASCII bytes without spaces.
+- `read(key)` returns `None` for absence. `compare_and_set(key, expected, value)` creates only when absent if `expected` is `None`, otherwise replaces only a byte-for-byte match. The empty string is a value. A mismatch returns false. On a lost response, reread the record before deciding what to do.
+- Each successful update commits on the synchronous SQLite coordinator. Records have no automatic expiry and consume disk independently of topic retention. They never enter the event journal, public history, stream group offsets or dashboard. Back up the [whole offline volume](delivery.md#recover-with-the-same-volume).
+- `GetCapabilities` reports the broker version, counted deferrals, configured control wakes, private checkpoint support and lease-checked progress. Older brokers return gRPC `UNIMPLEMENTED`. `Ping` is unchanged.
+- Native workers can call `await client.publish_progress(lease, status_topic, event)`. The broker checks the active generation, work offset, group, deadline and task ID, including on duplicate requests. A nonterminal status on a separate topic leaves the lease active. Stop on `StaleLeaseError`. Use `complete` for a terminal result.
+- SDK 1.19.0 accepts the checkpoint adapter directly. Its portable backend still uses ordinary `Append` for progress and performs a counted deferral to check job compatibility. The new RPCs are opt-in. A checkpoint write, status append and lease settlement are separate operations. Use the SDK's recovery and upstream idempotency rules.
+
 ## Try replay with curl or WebSocket
 
 On a fresh local broker, publish two records and resume after the first. The terminal status closes this subscription.
