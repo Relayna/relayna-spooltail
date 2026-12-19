@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo fmt --manifest-path cli/Cargo.toml --check
           cargo clippy --manifest-path cli/Cargo.toml --locked --all-targets -- -D warnings
-          SPOOLTAIL_TEST_BROKER="$PWD/target/release/spooltail" cargo test --manifest-path cli/Cargo.toml --locked -- --include-ignored
+          SPOOLTAIL_TEST_BROKER="$PWD/target/release/spooltail" cargo llvm-cov --manifest-path cli/Cargo.toml --locked --lcov --output-path "$PWD/coverage/cli.lcov" -- --include-ignored
 
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -147,7 +147,7 @@ jobs:
         run: |
           uv run --no-project --python 3.13 --with ./python --with "relayna[spooltail] @ git+https://github.com/Relayna/relayna-sdk.git@fe7d3b876ac7546eb392661de1efe6c91207b8c6" python tests/bridge_acceptance.py --sdk
 
-      - name: Require more than 95% coverage on changed broker and SDK lines
+      - name: Require more than 95% coverage on changed broker, CLI and SDK lines
         if: github.event_name == 'pull_request'
         run: |
           set -o pipefail
@@ -159,6 +159,7 @@ jobs:
           name: test-coverage
           path: |
             coverage/rust.lcov
+            coverage/cli.lcov
             coverage/python.xml
             coverage/dashboard.txt
             coverage/inspector.xml

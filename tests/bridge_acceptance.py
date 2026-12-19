@@ -10,6 +10,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from unittest.mock import patch
 
 import grpc
 import httpx
@@ -38,8 +39,9 @@ async def listeners(config):
     roots = Path(config["SPOOLTAIL_GRPC_TLS_CERT"]).read_bytes()
     async with start(config) as (http, port):
         target = f"localhost:{port}"
-        async with SpooltailClient(target, root_certificates=roots) as connection:
-            yield connection, target, http
+        with patch.dict(os.environ, SPOOLTAIL_TARGET=target):
+            async with SpooltailClient(target, root_certificates=roots) as connection:
+                yield connection, target, http
 
 
 @asynccontextmanager
@@ -403,6 +405,13 @@ async def sdk_job(directory):
     os.environ["GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"] = str(cert)
     config = env(directory, cert, key)
     tokens = credentials(directory, config)
+    access = directory / "access.json"
+    worker_file = directory / "worker.key"
+    worker, operator = secrets.token_hex(32), secrets.token_hex(32)
+    worker_file.write_text(worker + "\n")
+    access.write_text(json.dumps(dict(tenant="demo", operator=operator, worker=worker)))
+    config["SPOOLTAIL_ACCESS_FILE"] = str(access)
+    os.environ["SPOOLTAIL_WORKER_TOKEN_FILE"] = str(worker_file)
     calls = []
 
     async def submit(arguments, request_key):
@@ -437,7 +446,6 @@ async def sdk_job(directory):
                 """)
             secret = profiles(directory, config)
         async with listeners(config) as (c, target, http):
-            os.environ["SPOOLTAIL_TARGET"] = target
             store = SpooltailCheckpointStore(c, namespace="reports", token=tokens["reports"])
             assert isinstance(store, CheckpointStore)
             job = JobBridge(
@@ -460,6 +468,7 @@ async def sdk_job(directory):
                 else:
                     assert not await job.service.run_once(job.handle)
                     async with httpx.AsyncClient(base_url=http, trust_env=False) as network:
+                        network.headers["Authorization"] = f"Bearer {operator}"
                         bridge = (await network.get("/dashboard/api/overview")).json()["bridge"]
                         assert bridge["services"][0]["polling"] == 1
                         assert "private-job" not in str(bridge)
@@ -608,6 +617,137 @@ async def sdk_effect_and_stream(store, descriptor):
         assert json.loads(await store.read("relayna:bridge:test:feed:stream"))["complete"]
 
 
+async def secure_failover(directory, mode):
+    from grpc_acceptance import BROKER
+
+    cert, key = identity(directory)
+    config = env(directory, cert, key)
+    tokens = credentials(directory, config)
+    replicas = directory / "replicas"
+    replicas.mkdir()
+    access = directory / "access.json"
+    operator, worker = secrets.token_hex(32), secrets.token_hex(32)
+
+    def keys(tenant="reports"):
+        access.write_text(json.dumps(dict(tenant=tenant, operator=operator, worker=worker)))
+
+    keys()
+    config.update(
+        SPOOLTAIL_INDEX_MODE=mode,
+        SPOOLTAIL_ACCESS_FILE=str(access),
+        SPOOLTAIL_DASHBOARD="1",
+        SPOOLTAIL_REPLICA_DIR=str(replicas),
+    )
+    for token in [worker, "short", " " * 32, "ø" * 32, "a" * 257]:
+        try:
+            SpooltailClient("localhost:1", tls=token != worker, broker_token=token)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid broker token accepted")
+
+    def connect(port, token):
+        return SpooltailClient(
+            f"localhost:{port}", root_certificates=cert.read_bytes(), broker_token=token
+        )
+
+    def private(connection):
+        return SpooltailCheckpointStore(connection, namespace="reports", token=tokens["reports"])
+
+    plaintext = {
+        name: value for name, value in config.items()
+        if name not in ("SPOOLTAIL_GRPC_TLS_CERT", "SPOOLTAIL_GRPC_TLS_KEY")
+    }
+    assert_startup_rejected({**plaintext, "SPOOLTAIL_GRPC_TLS": "off"},
+                            "broker credentials require gRPC TLS")
+    standby = None
+    try:
+        async with start(config) as (http, port):
+            async with httpx.AsyncClient(base_url=http) as api:
+                for path in ["/stats", "/ws", "/dashboard/", "/topics/work/tasks/t/events"]:
+                    assert (await api.get(path)).status_code == 401
+                assert (await api.post("/replicas", headers={"Authorization": f"Bearer {worker}"})).status_code == 401
+                api.headers["Authorization"] = f"Bearer {operator}"
+                assert (await api.get("/dashboard/")).status_code == 200
+                async with connect(port, None) as anon:
+                    await rejected(grpc.StatusCode.UNAUTHENTICATED, anon.ping())
+                    await rejected(grpc.StatusCode.UNAUTHENTICATED, private(anon).read("private"))
+                    await rejected(grpc.StatusCode.UNAUTHENTICATED, anext(anon.subscribe("work", "t")))
+                async with connect(port, operator) as admin:
+                    await admin.ensure_partition(1)
+                async with connect(port, worker) as c:
+                    await c.ping()
+                    worker_file = directory / "worker.token"
+                    worker_file.write_text(worker + "\n")
+                    with patch.dict(os.environ, SPOOLTAIL_TARGET=f"localhost:{port}",
+                                    SPOOLTAIL_WORKER_TOKEN_FILE=str(worker_file)):
+                        async with connect(port, None) as service:
+                            await service.ping()
+                        try:
+                            SpooltailClient("foreign.invalid:443")
+                        except ValueError:
+                            pass
+                        else:
+                            raise AssertionError("worker token accepted for unrelated target")
+                    await rejected(grpc.StatusCode.PERMISSION_DENIED, c.ensure_partition(2))
+                    await rejected(grpc.StatusCode.PERMISSION_DENIED, c.move_task("t", 0, 1))
+                    await rejected(grpc.StatusCode.PERMISSION_DENIED, c.redrive_dead_letter("work", "g", 1, 1))
+                    await c.publish("work", {"task_id": "t", "event_id": "q"})
+                    lease = await c.claim("work", "g", lease_ms=60000)
+                    assert await private(c).compare_and_set("private", None, "saved")
+                    stream = c.subscribe("work", "t")
+                    assert (await anext(stream)).kind == "ready"
+                    await stream.aclose()
+                    snapshot = (await api.post("/replicas")).raise_for_status().json()
+                    assert await private(c).compare_and_set("private", "saved", "newer")
+                    standby = await asyncio.create_subprocess_exec(
+                        BROKER, "standby", env=config, stdout=asyncio.subprocess.PIPE
+                    )
+                    # Only the primary can serve while it holds the lock.
+                    try:
+                        await asyncio.wait_for(standby.stdout.readline(), 0.2)
+                    except TimeoutError:
+                        pass
+                    else:
+                        raise AssertionError("standby did not wait for primary")
+                    await c.ping()
+        http_line = await asyncio.wait_for(standby.stdout.readline(), 5)
+        assert http_line.startswith(b"Listening 127.0.0.1:"), http_line
+        grpc_line = await asyncio.wait_for(standby.stdout.readline(), 5)
+        assert grpc_line.startswith(b"gRPC listening on https://127.0.0.1:"), grpc_line
+        async with connect(grpc_line.decode().strip().rsplit(":", 1)[1], worker) as c:
+            assert await private(c).read("private") == "newer"
+            await stale(c.settle(lease, SettlementAction.ACK))
+            fresh = await c.claim("work", "g")
+            assert fresh.generation > lease.generation
+            await c.settle(fresh, SettlementAction.ACK)
+    finally:
+        if standby is not None and standby.returncode is None:
+            standby.kill()
+            await standby.wait()
+    keys("wrong")
+    assert_startup_rejected(config, "volume requires matching broker tenant")
+    assert_startup_rejected({k: v for k, v in config.items() if k != "SPOOLTAIL_ACCESS_FILE"},
+                            "volume requires matching broker tenant")
+    old_worker = worker
+    operator, worker = secrets.token_hex(32), secrets.token_hex(32)
+    keys()
+    config["SPOOLTAIL_DATA"] = str(directory / "restored")
+    restore = await asyncio.create_subprocess_exec(
+        BROKER, "restore", replicas / snapshot["snapshot"], snapshot["sha256"], env=config
+    )
+    assert await restore.wait() == 0
+    async with start(config) as (_, port):
+        async with connect(port, old_worker) as fenced:
+            await rejected(grpc.StatusCode.UNAUTHENTICATED, fenced.settle(lease, SettlementAction.ACK))
+        async with connect(port, worker) as c:
+            assert await private(c).read("private") == "saved"
+            await stale(c.settle(lease, SettlementAction.ACK))
+            fresh = await c.claim("work", "g")
+            assert fresh.generation > lease.generation
+            await c.settle(fresh, SettlementAction.ACK)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--sdk"]:
         with tempfile.TemporaryDirectory() as temp:
@@ -619,4 +759,7 @@ if __name__ == "__main__":
                 asyncio.run(asyncio.wait_for(exercise(Path(temp), mode), 30))
             with tempfile.TemporaryDirectory() as temp:
                 asyncio.run(asyncio.wait_for(early_poll(Path(temp), mode), 30))
+            with tempfile.TemporaryDirectory() as temp:
+                asyncio.run(asyncio.wait_for(secure_failover(Path(temp), mode), 30))
+        print("PASS: protected tenant, writer failover and verified replica restore")
         print("PASS: TLS checkpoints, atomic transitions, fenced progress and cancellation races")

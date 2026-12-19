@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
@@ -268,15 +270,30 @@ class SpooltailClient:
         *,
         tls: bool = True,
         root_certificates: bytes | None = None,
+        broker_token: str | None = None,
         timeout: float = 5.0,
     ) -> None:
         """Connect to a gRPC target such as localhost:7443.
 
         TLS uses the default trust roots unless given PEM-encoded roots.
+        broker_token authenticates the channel independently of checkpoint keys.
         The timeout in seconds applies to unary RPCs.
         """
         if not tls and root_certificates is not None:
             raise ValueError("root_certificates requires TLS")
+        # Relayna 1.19 constructs the service client internally. Never send
+        # ambient credentials to a different target, including another tenant.
+        token_file = os.environ.get("SPOOLTAIL_WORKER_TOKEN_FILE")
+        if broker_token is None and token_file is not None:
+            if not target or target != os.environ.get("SPOOLTAIL_TARGET"):
+                raise ValueError("worker token requires the configured SPOOLTAIL_TARGET")
+            broker_token = Path(token_file).read_text(encoding="utf-8").rstrip("\r\n")
+        if broker_token is not None and (
+            not tls
+            or not 32 <= len(broker_token) <= 256
+            or not all("!" <= ch <= "~" for ch in broker_token)
+        ):
+            raise ValueError("broker_token requires TLS and 32..256 visible ASCII bytes")
         options = (
             # Match the broker's limit for an encoded history page.
             ("grpc.max_receive_message_length", 70 * 1024 * 1024),
@@ -286,6 +303,11 @@ class SpooltailClient:
             credentials = grpc.ssl_channel_credentials(
                 root_certificates=root_certificates
             )
+            if broker_token is not None:
+                auth = grpc.metadata_call_credentials(
+                    lambda _, callback: callback((("x-spooltail-token", broker_token),), None)
+                )
+                credentials = grpc.composite_channel_credentials(credentials, auth)
             self._channel = grpc.aio.secure_channel(
                 target, credentials, options=options
             )

@@ -2,6 +2,14 @@
 
 Use the repository root for build and chart commands. Private checkpoint RPCs and signed wake routes authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
 
+## Upgrade to 1.0.0
+
+Stop the old broker and back up the entire offline volume. Keep the 0.5.0 settings and start a single 1.0.0 writer. The coordinator adds tables for a tenant binding and retired key fingerprints. Existing volumes start unbound. The journal and `spooltail.v1` wire format are unchanged. Upgrade clients before requiring broker credentials.
+
+To [protect a tenant](recovery.md#isolate-a-tenant), provide `SPOOLTAIL_ACCESS_FILE` and TLS on any gRPC listener. Once bound, the volume requires the matching tenant on every open. Earlier binaries ignore that protection. For rollback, stop workers and any standby, isolate listeners, preserve the current volume and restore the pre-upgrade backup. Reconcile any later effects, submissions and consumer progress.
+
+Chart 1.0.0 selects broker 1.0.0. Supply your own image until published. For access control, add `access.json` to the existing [Bridge Secret](#upgrade-to-030) and set `bridgeSecretName` and `brokerAccess=true`. This also changes the readiness probe to TCP so probes need no operator key. Set `replicaClaim` to a separate existing claim for [online replicas](recovery.md#create-an-online-replica). Keep the service private and terminate HTTPS at a trusted gateway.
+
 ## Upgrade to 0.5.0
 
 Stop the broker and back up the entire offline volume. Keep the 0.4.0 configuration and start a single 0.5.0 writer. The broker adds coordinator tables for claim windows, delivery receipts and pending signals. The journal format stays unchanged. Existing services can continue with profiles disabled.
@@ -60,7 +68,7 @@ Stop the foreground container with Ctrl+C. The named volume survives `--rm`. Con
 
 Check the target cluster and namespace first. Stop if the context is unfamiliar or a release or volume already exists. Follow the [backup and migration procedure](aks-recovery.md#existing-releases-and-retention) for existing installations.
 
-The [Helm chart](https://github.com/Relayna/relayna-spooltail/tree/main/deploy/helm/spooltail) uses one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC by default. Set `persistence.keep=true` to retain it, or use `persistence.existingClaim` for an exclusive existing claim. See the [AKS recovery guide](aks-recovery.md) for optional zone-redundant storage, safe upgrades, backup and failover drills.
+The [Helm chart](https://github.com/Relayna/relayna-spooltail/tree/main/deploy/helm/spooltail) defaults to one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC by default. Set `persistence.keep=true` to retain it, or use `persistence.existingClaim` for an exclusive existing claim. See the [AKS recovery guide](aks-recovery.md) for optional zone-redundant storage, safe upgrades, backup and failover drills.
 
 ```sh
 gh release download v0.1.0 --repo Relayna/relayna-spooltail --pattern spooltail-0.2.0.tgz

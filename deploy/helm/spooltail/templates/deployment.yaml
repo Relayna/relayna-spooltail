@@ -1,3 +1,14 @@
+{{- if and .Values.brokerAccess (empty .Values.bridgeSecretName) }}
+{{- fail "brokerAccess requires bridgeSecretName" }}
+{{- end }}
+{{- if .Values.replicaClaim }}
+{{- if not .Values.brokerAccess }}
+{{- fail "replicaClaim requires brokerAccess" }}
+{{- end }}
+{{- if eq .Values.replicaClaim (.Values.persistence.existingClaim | default (printf "%s-data" .Release.Name)) }}
+{{- fail "replicaClaim must be separate from the broker claim" }}
+{{- end }}
+{{- end }}
 {{- if and .Values.bridgeProfiles (empty .Values.bridgeSecretName) }}
 {{- fail "bridgeProfiles requires bridgeSecretName" }}
 {{- end }}
@@ -60,6 +71,14 @@ spec:
               value: /etc/spooltail/bridge/tls.key
             - name: SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE
               value: /etc/spooltail/bridge/checkpoints.json
+            {{- if .Values.brokerAccess }}
+            - name: SPOOLTAIL_ACCESS_FILE
+              value: /etc/spooltail/bridge/access.json
+            {{- end }}
+            {{- if .Values.replicaClaim }}
+            - name: SPOOLTAIL_REPLICA_DIR
+              value: /replicas
+            {{- end }}
             {{- if .Values.bridgeProfiles }}
             - name: SPOOLTAIL_BRIDGE_PROFILES_FILE
               value: /etc/spooltail/bridge/profiles.json
@@ -80,9 +99,14 @@ spec:
             periodSeconds: 5
             failureThreshold: {{ .Values.startupFailureThreshold | default 120 }}
           readinessProbe:
+            {{- if .Values.brokerAccess }}
+            tcpSocket:
+              port: grpc
+            {{- else }}
             httpGet:
               path: /partitions
               port: http
+            {{- end }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
@@ -95,6 +119,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if .Values.replicaClaim }}
+            - name: replicas
+              mountPath: /replicas
+            {{- end }}
             {{- if .Values.bridgeSecretName }}
             - name: bridge
               mountPath: /etc/spooltail/bridge
@@ -110,9 +138,17 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
               - {key: checkpoints.json, path: checkpoints.json}
+              {{- if $.Values.brokerAccess }}
+              - {key: access.json, path: access.json}
+              {{- end }}
               {{- if $.Values.bridgeProfiles }}
               - {key: profiles.json, path: profiles.json}
               {{- end }}
+        {{- end }}
+        {{- with .Values.replicaClaim }}
+        - name: replicas
+          persistentVolumeClaim:
+            claimName: {{ . | quote }}
         {{- end }}
         - name: data
           persistentVolumeClaim:

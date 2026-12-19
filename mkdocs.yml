@@ -60,6 +60,7 @@ nav:
       - Operator dashboard: dashboard.md
       - Storage and retention: storage.md
       - Docker and Helm: deployment.md
+      - Access and recovery: recovery.md
       - AKS recovery: aks-recovery.md
   - Engineering:
       - Storage design: design.md

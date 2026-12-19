@@ -169,10 +169,33 @@ class HelmDeployment(unittest.TestCase):
         secret = next(v["secret"] for v in pod["volumes"] if v["name"] == "bridge")
         self.assertIn({"key": "profiles.json", "path": "profiles.json"}, secret["items"])
 
+    def test_authenticated_operator_and_distinct_replica_storage(self):
+        args = ("--set-string", "bridgeSecretName=keys", "--set", "brokerAccess=true")
+        result = template(*args, "--set-string", "replicaClaim=snapshots")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deployment = next(obj for obj in yaml.safe_load_all(result.stdout) if obj["kind"] == "Deployment")
+        pod = deployment["spec"]["template"]["spec"]
+        [broker] = pod["containers"]
+        env = {item["name"]: item["value"] for item in broker["env"]}
+        self.assertEqual(env["SPOOLTAIL_ACCESS_FILE"], "/etc/spooltail/bridge/access.json")
+        self.assertEqual(env["SPOOLTAIL_REPLICA_DIR"], "/replicas")
+        self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "on")
+        self.assertEqual(broker["readinessProbe"]["tcpSocket"]["port"], "grpc")
+        self.assertNotIn("httpGet", broker["readinessProbe"])
+        self.assertIn({"name": "replicas", "mountPath": "/replicas"}, broker["volumeMounts"])
+        volumes = {v["name"]: v for v in pod["volumes"]}
+        self.assertEqual(volumes["replicas"]["persistentVolumeClaim"]["claimName"], "snapshots")
+        self.assertIn({"key": "access.json", "path": "access.json"}, volumes["bridge"]["secret"]["items"])
+        result = template(*args, "--set-string", "replicaClaim=broker-data")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("separate", result.stderr)
+
     def test_invalid_values_fail_closed(self):
         for flag, value in [
             ("--set-string", "bridgeSecretName=wrong/name"),
             ("--set", "bridgeProfiles=true"),
+            ("--set", "brokerAccess=true"),
+            ("--set-string", "replicaClaim=snapshots"),
             ("--set-string", "dashboard.enabled=false"),
             ("--set-string", "persistence.keep=false"),
             ("--set-string", "persistence.existingClaim=wrong/name"),

@@ -6,6 +6,20 @@ Run commands from the repository root. The [local walkthrough](quickstart.md) st
 
 Install the `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
 
+## Authenticate a service
+
+For a [protected broker](recovery.md#isolate-a-tenant), the 1.0.0 Python client accepts a `broker_token` keyword on `SpooltailClient`. Use the worker key for task services. The key goes on every gRPC call, including subscriptions. TLS is required. The checkpoint namespace token is separate.
+
+Relayna SDK 1.19.0 creates its own service client. Supply the following settings before startup and set `spooltail_tls=True`. Use a file containing only the worker key with an optional trailing newline. Private CA users should also provide their PEM trust bundle.
+
+```sh
+export SPOOLTAIL_TARGET=spooltail.internal:7443
+export SPOOLTAIL_WORKER_TOKEN_FILE=/secrets/worker.key
+export GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=/secrets/root.pem
+```
+
+With the file configured, a client without an explicit token requires an exact target match. A wrong broker token returns `UNAUTHENTICATED`. A worker attempting to redrive a dead letter, create a partition or move a task receives `PERMISSION_DENIED`. Use the [operator CLI](cli.md) for administration. Recreate clients after key rotation.
+
 ## Relayna task services
 
 Configure a work topic, a status topic, and one shared worker group per task service. The [Relayna SDK](https://github.com/Relayna/relayna-sdk) task service owns the task envelope and exposes client-facing submit, status, history, and events routes. [Gateway](https://github.com/Relayna/relayna-gateway) and [Studio](https://github.com/Relayna/relayna-studio) can use those routes while Spooltail durably stores the work and status events.

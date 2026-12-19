@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 1.0.0
+
+- [Bind each protected volume to a tenant](docs/recovery.md#isolate-a-tenant). Use separate worker and operator keys, plus per-namespace checkpoint credentials. The Python client supports SDK-created channels and the CLI reads operator credentials from a file.
+- [Run a local standby](docs/recovery.md#start-a-local-standby) that waits for exclusive access, recovers committed work and fences stale workers and stream owners.
+- Create [point-in-time replicas](docs/recovery.md#create-an-online-replica) from a live broker. Verify checksums and rotate broker keys when restoring to a new directory. Reconcile changes newer than the snapshot.
+- [Back up before upgrading](docs/deployment.md#upgrade-to-100). Helm chart 1.0.0 selects broker 1.0.0 and supports a separate replica PVC. The default deployment still has one writer and anonymous access.
+
 ### 0.5.0
 
 - [Wake deferred SDK jobs](docs/clients.md#signed-job-wake-ups) with a signed hint. The broker remembers delivery IDs and advances the next poll under a new lease.

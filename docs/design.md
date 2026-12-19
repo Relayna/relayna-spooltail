@@ -28,7 +28,7 @@ A worker can complete a claim with one terminal event. Under the single-writer l
 
 A complete suffix frame replays both effects even if the accepted lease has since expired. A torn frame leaves the previous lease state intact. On an exact retry the broker looks up the terminal event and checks its payload and recorded lease identity before returning the original status offset. A plain publish has no completion receipt. Existing volumes open directly in the new broker. Once a volume contains completion frames, use a completion-aware broker for recovery.
 
-Group cursors and leases are authoritative SQLite rows on the same volume. A full backup therefore needs a consistent copy of the index database, its SQLite recovery files, and the journal. Rebuilding only the event index from segments cannot reconstruct worker settlements or consumer progress. A production design must cover coordinated snapshots, backups and versioned on-disk migrations.
+Group cursors and leases are authoritative SQLite rows on the same volume. A full backup therefore needs a consistent copy of the index database, its SQLite recovery files, and the journal. Rebuilding only the event index from segments cannot reconstruct worker settlements or consumer progress. The [replica and recovery guide](recovery.md) describes coordinated SQLite backups and pinning a fixed prefix of each journal during an online copy.
 
 ## Topics, subscriptions and replay
 

@@ -29,6 +29,9 @@ impl Broker {
                 command.env_remove(key);
             }
         }
+        if path.join("access.json").is_file() {
+            command.env("SPOOLTAIL_ACCESS_FILE", path.join("access.json"));
+        }
         let child = command
             .env("SPOOLTAIL_DATA", path)
             .env("SPOOLTAIL_INDEX_MODE", mode)
@@ -56,7 +59,8 @@ impl Broker {
     }
     fn cli(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_spooltailctl"));
-        cmd.env("SPOOLTAIL_BROKER", &self.url);
+        cmd.env("SPOOLTAIL_BROKER", &self.url)
+            .env_remove("SPOOLTAIL_OPERATOR_TOKEN_FILE");
         cmd
     }
     fn call(&self, args: &[&str], status: i32) -> Value {
@@ -248,4 +252,44 @@ fn queue_lifecycle_in_both_index_modes() {
             26
         );
     }
+}
+
+#[test]
+#[ignore = "requires a normal broker binary"]
+fn operator_file_is_private_and_restricted_to_secure_endpoints() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let token = "a".repeat(32);
+    std::fs::write(
+        dir.join("access.json"),
+        serde_json::json!({
+            "tenant":"test", "operator":token, "worker":"b".repeat(32)
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let b = Broker::start(dir, "shared", false);
+    assert_eq!(b.call(&["doctor"], 1)["http_status"], 401);
+    let file = dir.join("operator.key");
+    let run = |target: &str, success| {
+        let out = b
+            .cli()
+            .env("SPOOLTAIL_BROKER", target)
+            .env("SPOOLTAIL_OPERATOR_TOKEN_FILE", &file)
+            .args(["--json", "doctor"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{out:?}");
+        assert!(!format!("{out:?}").contains(&token));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&b.url, false)["code"], "invalid_argument");
+    std::fs::write(&file, "short").unwrap();
+    assert_eq!(run(&b.url, false)["code"], "invalid_argument");
+    std::fs::write(&file, format!("{token}\n")).unwrap();
+    assert_eq!(
+        run("http://broker.invalid", false)["code"],
+        "invalid_argument"
+    );
+    assert_eq!(run(&b.url, true)["auth"], "bearer");
 }

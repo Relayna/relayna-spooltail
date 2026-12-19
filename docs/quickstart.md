@@ -8,7 +8,7 @@ Use two terminals in the **repository root** on a Unix host. You need Rust and C
 
 Use the [0.2.0 source tree](index.md#version-and-scope) for the dashboard shown here. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
 
-Use clean shells without existing `SPOOLTAIL_*` settings. Choose two unused loopback ports. The broker has no authentication. This exercise explicitly disables gRPC TLS and enables a dashboard that can read payloads and requeue work. Keep both listeners on loopback and use synthetic data.
+Use clean shells without existing `SPOOLTAIL_*` settings. Choose two unused loopback ports. This walkthrough leaves broker authentication off. This exercise explicitly disables gRPC TLS and enables a dashboard that can read payloads and requeue work. Keep both listeners on loopback and use synthetic data.
 
 In **terminal 1**, create a new directory for this run. Keep this shell open so you can reuse the directory after stopping the process.
 

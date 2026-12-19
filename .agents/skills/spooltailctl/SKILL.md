@@ -5,7 +5,7 @@ description: Monitor a running Relayna Spooltail broker, inspect tasks and dead 
 
 Find `spooltailctl` with `command -v spooltailctl`. From a Spooltail checkout, use `cli/target/release/spooltailctl` after `cargo build --manifest-path cli/Cargo.toml --release --locked` if needed. The CLI uses HTTP and never needs the data directory.
 
-Confirm the intended trusted broker via `--broker` or `SPOOLTAIL_BROKER`. The default is http://127.0.0.1:7474. Spooltail has no native authentication. Start read-only.
+Confirm the intended trusted broker via `--broker` or `SPOOLTAIL_BROKER`. The default is http://127.0.0.1:7474. For protected brokers set `SPOOLTAIL_OPERATOR_TOKEN_FILE` to the operator key file and use HTTPS or loopback. Never print keys. Start read-only.
 
 ```sh
 spooltailctl --json doctor

@@ -28,7 +28,7 @@ Run the chart commands from the repository root with Helm and kubectl. Confirm y
     kubectl -n tasks port-forward service/spooltail 7474:7474
     ```
 
-The chart uses an internal ClusterIP with unauthenticated HTTP and plaintext gRPC. Restrict access to trusted clients and use an authenticated, encrypted gateway where needed. The dashboard is off by default. Add `--set dashboard.enabled=true` to the Helm command to set `SPOOLTAIL_DASHBOARD=1` and serve `/dashboard/` on the same HTTP listener. Anyone with HTTP reachability can reach it. Enable only with appropriate operator access controls.
+The chart defaults to an internal ClusterIP with anonymous HTTP and plaintext gRPC. [Enable broker access](deployment.md#upgrade-to-100) and protect the service network. Restrict access to trusted clients and use an authenticated, encrypted gateway where needed. The dashboard is off by default. Add `--set dashboard.enabled=true` to the Helm command to set `SPOOLTAIL_DASHBOARD=1` and serve `/dashboard/` on the same HTTP listener. Without broker access anyone with HTTP reachability can use it. Enable only with appropriate operator access controls.
 
 ## Existing releases and retention
 

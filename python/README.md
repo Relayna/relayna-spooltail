@@ -2,6 +2,8 @@
 
 This async gRPC client supports Python 3.11 and later.
 
+The 1.0.0 client supports [broker credentials over TLS](../docs/clients.md#authenticate-a-service). Supply `broker_token=` explicitly or configure the worker token file and matching target for Relayna SDK 1.19.0. Namespace credentials remain separate.
+
 The 0.5.0 client adds [signed job wake-ups](../docs/clients.md#signed-job-wake-ups) with `bridge_wake_request` and discovers whether the broker has service profiles and webhook wake-ups enabled.
 
 The 0.4.0 client adds [atomic checkpoint operations and effect reservations](../docs/clients.md#atomic-bridge-transitions) to the TLS checkpoint store.

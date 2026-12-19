@@ -33,6 +33,8 @@ class PatchCoverage(unittest.TestCase):
     def test_installed_python_and_absolute_rust_paths(self):
         diff = """+++ b/src/grpc.rs
 @@ -0,0 +9 @@
++++ b/cli/src/client.rs
+@@ -0,0 +3 @@
 +++ b/python/src/relayna_spooltail/client.py
 @@ -0,0 +1 @@
 +++ b/python/src/relayna_spooltail/_wire/spooltail_pb2.py
@@ -42,6 +44,9 @@ class PatchCoverage(unittest.TestCase):
 """
         with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
             reports = Path(directory)
+            (reports / "cli.lcov").write_text(
+                f"SF:{Path.cwd()}/cli/src/client.rs\nDA:3,1\nend_of_record\n"
+            )
             (reports / "rust.lcov").write_text(
                 f"SF:{Path.cwd()}/src/grpc.rs\nDA:9,1\nend_of_record\n"
             )

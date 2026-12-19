@@ -4,9 +4,11 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-**Source version 0.5.0** adds [signed provider wake-ups and service limits](docs/clients.md#bridge-service-profiles) for Relayna SDK 1.19.0 and a [Bridge dashboard](docs/dashboard.md#monitor-bridge-services). Use the private checkpoint store without Redis. Native workers can [save state together with work transitions](docs/clients.md#atomic-bridge-transitions). [Back up the volume](docs/deployment.md#upgrade-to-050) before upgrading.
+**Source version 1.0.0** adds [tenant access, local standby takeover and verified online snapshots](docs/recovery.md). [Upgrade from 0.5.0](docs/deployment.md#upgrade-to-100) and [authenticate Relayna SDK 1.19.0 workers](docs/clients.md#authenticate-a-service). Authentication is opt-in. Keep listeners private.
 
-**[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. The broker remains a prototype. It has one writer per data directory, no general broker authentication, no broker replication and no automatic failover. Keep both listeners private.
+**Bridge support** includes [signed provider wake-ups and service limits](docs/clients.md#bridge-service-profiles) for Relayna SDK 1.19.0 and a [Bridge dashboard](docs/dashboard.md#monitor-bridge-services). Use the private checkpoint store without Redis. Native workers can [save state together with work transitions](docs/clients.md#atomic-bridge-transitions).
+
+**[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. Build from this checkout for the Bridge features. Spooltail uses one writer per volume. A standby handles process failure on that volume. Restoring a snapshot can lose later writes.
 
 [![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
 

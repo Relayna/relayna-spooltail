@@ -2,6 +2,8 @@
 
 Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below are relative to the HTTP listener. Send JSON bodies with `Content-Type: application/json`. For the gRPC contract and cursor formats, see [Connect clients](clients.md#enable-grpc).
 
+With [broker access enabled](recovery.md#isolate-a-tenant), send the operator key as `Authorization: Bearer <key>` for HTTP, SSE and WebSocket upgrades. Missing, invalid or repeated credentials return HTTP 401. The signed wake route uses its own service secret. Keep HTTP behind a TLS gateway or on loopback.
+
 ## Queue registration
 
 The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restrict discovery and mutation access on the trusted listener. With the dashboard disabled, discovery includes only explicitly registered queues. With it enabled, discovery also includes lease and waiter groups. Counts can represent the same topic record in several independent groups. Registration preserves existing work, checkpoints and lease generations. It is incompatible with audit-only topics.
@@ -10,6 +12,7 @@ The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restri
 
 | Method and path | Behavior |
 | --- | --- |
+| `POST /replicas` | [Create a full snapshot](recovery.md#create-an-online-replica) under the configured replica root. Returns `snapshot` and `sha256`. Retry HTTP 409 when the writer is idle. |
 | `POST /bridge/v1/wake/{service}` | [Send a signed poll hint](clients.md#signed-job-wake-ups) to a configured service. Disabled by default. |
 | `GET /queues` | Discover up to 24 queue summaries, total depth, storage capacity, scope and broker version. Pass the opaque `next` cursor as `after`. |
 | `PUT /topics/{topic}/work/{group}` | Register the pair for discovery. Returns `topic`, `group` and whether the registration was `created`. |
@@ -55,7 +58,7 @@ The lease starts after selection and payload retrieval. If it expires during the
 
 Without a cursor, history starts at the first retained event for the task. Streaming clients receive a `gap` with `earliest_event_id` if an ID is unknown or outside retention. An empty retained history gives a null earliest ID. Only on a disposable test volume, stop the broker and run `SPOOLTAIL_DATA="${demo_data:?}" ./target/release/spooltail expire-before status 42` from the repository root. Advancing a floor can permanently remove reader access. This sets a logical floor for readers. Lease state and physical bytes are retained.
 
-Identifiers are scoped by topic and task. Retrying an unchanged JSON event with the same ID returns its original offset. Reusing that ID with a different payload returns HTTP 409. This prototype’s HTTP routes are experimental. Use loopback and synthetic inputs while it lacks authentication.
+Identifiers are scoped by topic and task. Retrying an unchanged JSON event with the same ID returns its original offset. Reusing that ID with a different payload returns HTTP 409. This prototype’s HTTP routes are experimental. Use loopback and synthetic inputs for anonymous examples.
 
 ## Handle request errors
 
