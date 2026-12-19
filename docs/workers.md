@@ -7,8 +7,7 @@ Use a [work group](delivery.md) to divide records among replicas. Call `settle` 
 [Start one local broker](quickstart.md#start-one-broker) with plaintext gRPC on loopback. In terminal 2 at the repository root, run this drill with uv and Python 3.11. It creates a unique topic, leaves a one-second lease untouched and waits up to five seconds for another claim. Only this test deliberately tries to acknowledge the old generation.
 
 ```sh
-wheel=https://github.com/Relayna/relayna-spooltail/releases/download/v0.0.9/relayna_spooltail-0.0.9-py3-none-any.whl
-uv run --no-project --isolated --python 3.11 --with "$wheel" python - <<'PY'
+uv run --project python --locked --python 3.11 python - <<'PY'
 import asyncio
 from uuid import uuid4
 from relayna_spooltail import SettlementAction, SpooltailClient, StaleLeaseError
@@ -40,7 +39,7 @@ asyncio.run(main())
 PY
 ```
 
-The 0.0.9 broker and released wheel produced this output.
+The expired lease should produce this output.
 
 ```text
 generations 1 2
@@ -52,7 +51,7 @@ Both attempts point to the same record. The first worker lost authority when its
 
 ## Wait for user input
 
-Use broker and Python client 0.1.0 for the following examples. The 0.0.9 restart example above covers lease expiry only. Build the matching client from this checkout with `uv build --wheel python`. Before opening an existing volume, follow the [upgrade procedure](deployment.md#upgrade-to-010).
+Deferral requires broker and Python client 0.1.0 or later. With 0.2.0, open [Waiting for input](dashboard.md#find-tasks-waiting-for-input) to inspect active deferrals and follow feedback. Before opening an existing volume, follow the [upgrade procedure](deployment.md#upgrade-to-020).
 
 When a task needs an answer, save enough progress for another worker to resume it. Then send a settlement such as `{"offset":42,"generation":3,"action":"defer","delay_ms":500}` to `POST /topics/inference.tasks/work/workers/settle`. Use a delay of 1 to 3,600,000 milliseconds. The worker immediately releases its lease and service quota slot. Stop processing that attempt.
 

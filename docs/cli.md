@@ -1,6 +1,6 @@
 # Operate Spooltail from a terminal
 
-`spooltailctl` is a standalone Rust client for humans, scripts and agents. It connects to a running broker over HTTP. The CLI and explicit queue registration are available in this source checkout. The published 0.0.9 broker predates registration.
+`spooltailctl` is a standalone Rust client for humans, scripts and agents. It connects to a running broker over HTTP. Build the 0.2.0 CLI and broker from this checkout for explicit queue registration. On older brokers, pass the topic and group to the monitor with `--queue`.
 
 ## Get started
 

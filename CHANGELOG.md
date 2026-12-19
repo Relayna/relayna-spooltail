@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-19
+
+- Compare queue backlogs, storage utilization and partition shares in the redesigned [operator dashboard](docs/dashboard.md). Filter queues, task events, dead letters and consumer assignments. The broker serves the compiled Svelte UI without a JavaScript runtime.
+- Find [tasks waiting for input](docs/dashboard.md#find-tasks-waiting-for-input) from Overview or a queue. Inspect fallback times, feedback and cancellation requests in Task explorer. The waiting count excludes ordinary retries.
+- Use [spooltailctl](docs/cli.md) to register queues, publish messages, monitor work and inspect tasks. Scripts can request JSON output and preview writes with a dry run.
+- [Back up the volume](docs/deployment.md#upgrade-to-020) before starting 0.2.0. The broker adds an active deferral flag to leases. Older timer-only deferrals remain under Delayed until the next explicit deferral. The first dashboard startup builds a status index over retained events before accepting connections.
+- The broker, CLI and Python packages use 0.2.0. Helm chart 0.3.0 selects this broker by default.
+
 ## 0.1.0 - 2026-12-17
 
 - Pair broker 0.1.0 with the 0.1.0 Python client for deferred work. Helm chart 0.2.0 selects this broker by default.

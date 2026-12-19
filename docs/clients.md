@@ -1,6 +1,6 @@
 # Connect clients
 
-Run commands from the repository root. The [local walkthrough](quickstart.md) starts one broker with HTTP on port 22473 and plaintext gRPC on 22474 and uses the released Python wheel. The TLS examples below use separate ports.
+Run commands from the repository root. The [local walkthrough](quickstart.md) starts one broker with HTTP on port 22473 and plaintext gRPC on 22474 and uses the Python client from the same checkout. The TLS examples below use separate ports.
 
 ## Python client
 

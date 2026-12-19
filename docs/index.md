@@ -2,6 +2,10 @@
 
 Spooltail stores tasks and events on one volume. A pool of workers can share a queue while other readers replay status independently. Start with [one task from publish to restart](quickstart.md) or [choose a delivery model](delivery.md).
 
+[![Spooltail Overview with six queues, a storage meter and four tasks waiting for input.](assets/0.2.0/summary.png)](dashboard.md#read-the-overview)
+
+*The [operator dashboard](dashboard.md) shows which queues hold the most work and which tasks need a response. This local demo uses synthetic messages.*
+
 ## Where to start
 
 | Goal | Guide |
@@ -18,14 +22,16 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) and broker tag `broker-v0.0.9` share revision [61495f0](https://github.com/Relayna/relayna-spooltail/commit/61495f0e0555e44a2ac4499bc037c7dc6cddf52f). At the [tested main revision](https://github.com/Relayna/relayna-spooltail/commit/4abd9ac38b7d5515f6d2db45aa2f863199c4add6), only CI files differed. The native CLI and explicit queue registration require the current source checkout.
+The walkthrough uses **0.2.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For the redesigned dashboard and queue registration, build the broker from this checkout.
 
 | Version | What to check |
 | --- | --- |
+| Broker, CLI and Python client 0.2.0 | [Back up the volume](deployment.md#upgrade-to-020). Allow time for the first dashboard startup to index retained events. |
+| Broker and Python client 0.1.0 | Workers can [defer work and wake on feedback](workers.md#wait-for-user-input). |
 | Broker and Python client 0.0.9 | The dashboard is opt-in. Upgrade both for dead-letter reasons. Earlier events can lack reasons or lease history. |
 | 0.0.8 | Blocking claims require `WaitClaim`. Use an immediate claim with older brokers. |
 | 0.0.7 | Feedback sealing needs support on both sides. Keep the feedback history through finalization. |
-| Helm chart 0.1.3 | The chart packages one broker at 0.0.9. Its chart version is independent of the broker version. |
+| Helm chart 0.3.0 | The chart in this checkout defaults to broker 0.2.0. Supply a locally built image until that version is published. |
 
 See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for upgrade details. The `spooltail.v1` schema names the gRPC service contract. The portable `relayna-spooltail` wheel provides the async client. The optional native decoder accelerates selected replay reads.
 

@@ -4,10 +4,10 @@ This async gRPC client supports Python 3.11 and later.
 
 ## Install from GitHub Releases
 
-Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The [0.0.9 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) includes the portable wheel and a separate optional native decoder source archive. For a complete loopback example with a temporary environment, see [Complete and replay a task](../docs/quickstart.md). Run these commands in an empty directory with an active virtual environment, uv and GitHub CLI.
+Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the portable wheel and a separate optional native decoder source archive. For a complete loopback example with a temporary environment, see [Complete and replay a task](../docs/quickstart.md). Run these commands in an empty directory with an active virtual environment, uv and GitHub CLI.
 
 ```sh
-sdk_version=0.0.9
+sdk_version=0.1.0
 sdk_wheel="relayna_spooltail-${sdk_version}-py3-none-any.whl"
 gh release download "v${sdk_version}" --repo Relayna/relayna-spooltail \
   --pattern "$sdk_wheel"
@@ -240,10 +240,10 @@ The generator reads the broker's Protobuf schema. The build writes the source di
 
 ## Publish a version
 
-Set `project.version` in `python/pyproject.toml` and the repository root `pyproject.toml` to the matching [semantic version](https://semver.org/). Update `Cargo.toml` and the Helm chart's `appVersion` for the broker, regenerate `python/uv.lock` and `Cargo.lock`, and add release notes to the [changelog](../CHANGELOG.md). After the version change is on `main`, tag the verified revision.
+Set `project.version` in `python/pyproject.toml` and the repository root `pyproject.toml` to the matching [semantic version](https://semver.org/). Update `Cargo.toml`, `cli/Cargo.toml` and the Helm chart's `appVersion`. Bump the chart version separately, regenerate `python/uv.lock`, `Cargo.lock` and `cli/Cargo.lock`, and add release notes to the [changelog](../CHANGELOG.md). After the version change is on `main`, tag the verified revision.
 
 ```sh
-sdk_version=0.0.9
+sdk_version=$(python3 -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')
 git tag -a "v${sdk_version}" -m "Spooltail v${sdk_version}"
 git push origin "refs/tags/v${sdk_version}"
 ```

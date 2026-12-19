@@ -1,6 +1,6 @@
 [package]
 name = "spooltailctl"
-version = "0.0.9"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false

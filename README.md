@@ -4,9 +4,13 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-**Source version 0.1.0** adds [deferred claims and control messages](docs/workers.md#wait-for-user-input). [Back up the volume](docs/deployment.md#upgrade-to-010) before the first start. The broker migrates the lease table on open.
+**Source version 0.2.0** adds a redesigned [operator dashboard](docs/dashboard.md) and the [spooltailctl CLI](docs/cli.md). [Back up the volume](docs/deployment.md#upgrade-to-020) before upgrading. The broker migrates the lease table on first start.
 
-**[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.1.3. The broker remains a prototype. It has one writer per data directory, no built-in authentication, no broker replication and no automatic failover. Keep both listeners private.
+**[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. The broker remains a prototype. It has one writer per data directory, no built-in authentication, no broker replication and no automatic failover. Keep both listeners private.
+
+[![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
+
+*Local demo with synthetic work. Each tube shows a queue’s share of outstanding deliveries. Storage utilization shows how much space the broker has left. Select **View tasks** to [inspect deferred work](docs/dashboard.md#find-tasks-waiting-for-input).*
 
 ## Run one task locally
 
@@ -58,11 +62,7 @@ Look for the completed event and a queue depth of zero. Open [Task explorer](htt
 | Stream consumer | A numeric checkpoint per topic and group, optionally per partition | Commit a consecutive prefix after applying its effects. Uncommitted records can repeat. |
 | Task view | The client saves an event ID for one topic and task | Replay strictly after that ID. Resolve a history gap before advancing. |
 
-The [illustrated walkthrough](docs/quickstart.md) uses the released gRPC wheel, stops and restarts the broker, and checks the same result over HTTP and SSE. For recovery, keep the entire offline directory. The journal alone cannot restore all SQLite lease and checkpoint state.
-
-[![Spooltail Task explorer showing the completed and running statuses for T7 and its settled worker lease.](docs/assets/0.0.9/tasks.png)](docs/quickstart.md#inspect-the-task)
-
-*Spooltail 0.0.9, local gRPC walkthrough at `4abd9ac`. The fixed task T7 makes the lease and status offsets easy to compare.*
+The [illustrated walkthrough](docs/quickstart.md) uses the Python client from this checkout, stops and restarts the broker, and checks the same result over HTTP and SSE. For recovery, keep the entire offline directory. The journal alone cannot restore all SQLite lease and checkpoint state.
 
 ## Find the right guide
 

@@ -1,12 +1,12 @@
 # Complete and replay a task
 
-Run one broker with the released Python client. A worker finishes task `T7`, an audit reader commits only the running status, and curl resumes the task over SSE after a restart. At the end both readers can still see the result even though the job has left the queue.
+Run one broker with the Python client from the same checkout. A worker finishes task `T7`, an audit reader commits only the running status, and curl resumes the task over SSE after a restart. At the end both readers can still see the result even though the job has left the queue.
 
 ## Start one broker
 
 Use two terminals in the **repository root** on a Unix host. You need Rust and Cargo (tested with 1.95), a C compiler and linker, Python 3.11, uv, curl and network access for dependencies. The dashboard needs a modern browser. No external services or credentials are required.
 
-For the exact release in a new directory, run `git clone --branch v0.0.9 --depth 1 https://github.com/Relayna/relayna-spooltail.git` from its parent, then `cd relayna-spooltail`. You can also use the [tested main revision](index.md#version-and-scope).
+Use the [0.2.0 source tree](index.md#version-and-scope) for the dashboard shown here. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
 
 Use clean shells without existing `SPOOLTAIL_*` settings. Choose two unused loopback ports. The broker has no authentication. This exercise explicitly disables gRPC TLS and enables a dashboard that can read payloads and requeue work. Keep both listeners on loopback and use synthetic data.
 
@@ -29,7 +29,7 @@ start_demo_broker
 The version and startup lines on the fresh volume were as follows.
 
 ```text
-spooltail 0.0.9
+spooltail 0.2.0
 Listening 127.0.0.1:22473 recovered_frames=0
 gRPC listening on http://127.0.0.1:22474
 ```
@@ -38,11 +38,10 @@ Check both listening addresses before proceeding. If startup fails, stop. A proc
 
 ## Publish, claim and commit a prefix
 
-In **terminal 2**, run the block once. uv installs the [0.0.9 wheel](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9) into an isolated environment. Only this example uses the fixed IDs and group names on this empty volume.
+In **terminal 2**, run the block once. uv uses the Python project and locked dependencies in this checkout. Only use these fixed IDs and group names on the empty demo volume.
 
 ```sh
-wheel=https://github.com/Relayna/relayna-spooltail/releases/download/v0.0.9/relayna_spooltail-0.0.9-py3-none-any.whl
-uv run --no-project --isolated --python 3.11 --with "$wheel" python - <<'PY'
+uv run --project python --locked --python 3.11 python - <<'PY'
 import asyncio
 from importlib.metadata import version
 from relayna_spooltail import SpooltailClient
@@ -73,10 +72,10 @@ asyncio.run(main())
 PY
 ```
 
-The released client printed the following on an empty volume. Offsets can differ if other records are present.
+The client printed the following on an empty volume. Offsets can differ if other records are present.
 
 ```text
-relayna-spooltail 0.0.9
+relayna-spooltail 0.2.0
 claimed 1 generation 1
 completed 3
 next claim None
@@ -90,15 +89,15 @@ The worker uses `complete` to settle the claim and append the terminal status in
 
 Open [Task explorer](http://127.0.0.1:22473/dashboard/#tasks). Enter `T7` and select **Search**. Read the timeline from the bottom up. The worker leased and settled the original `jobs` record at offset 1. The two newer records are the running and completed statuses.
 
-[![Task explorer for T7 with E42 completed at offset 3, E41 running at 2 and generation 1 leased then settled at 1.](assets/0.0.9/tasks.png)](assets/0.0.9/tasks.png)
+[![Task explorer for T7 with E42 completed at offset 3, E41 running at 2 and generation 1 leased then settled at 1.](assets/0.2.0/tasks.png)](assets/0.2.0/tasks.png)
 
-*Spooltail 0.0.9, revision `4abd9ac`. The completed result and the settled lease appear on different records. Times use the browser’s time zone.*
+*The completed result and the settled lease appear on different records. Times use the browser’s time zone.*
 
 Open [Consumers](http://127.0.0.1:22473/dashboard/#consumers). Find `status` and group `audit`. Compare **Checkpoint** and **Latest**.
 
-[![Consumers shows manual group audit on status with checkpoint 2, latest offset 3 and lag 1.](assets/0.0.9/consumers.png)](assets/0.0.9/consumers.png)
+[![Consumers shows manual group audit on status with checkpoint 2, latest offset 3 and lag 1.](assets/0.2.0/consumers.png)](assets/0.2.0/consumers.png)
 
-*Spooltail 0.0.9, same local run. One status remains uncommitted even though the worker has finished. Lag counts records, so subtracting offsets can mislead on a busier broker.*
+*The chart includes all three retained records. One status remains uncommitted even though the worker has finished. Lag counts records, so subtracting offsets can mislead on a busier broker.*
 
 In terminal 2, inspect the same task without changing it.
 
@@ -147,7 +146,7 @@ id: E42
 
 The settled work stays out of the queue. The stream group resumes at E42 from its saved numeric checkpoint. The task stream independently resumes after the supplied event ID and ends at the terminal status. Reading `next` alone does not advance the audit group.
 
-These captures and outputs use synthetic data from the commands above, run on December 13, 2026 with [source revision 4abd9ac](https://github.com/Relayna/relayna-spooltail/commit/4abd9ac38b7d5515f6d2db45aa2f863199c4add6) and the released 0.0.9 wheel. The [version notes](index.md#version-and-scope) identify the corresponding release tags.
+These screenshots and results use synthetic data from the local 0.2.0 walkthrough. Times and disk usage vary by machine.
 
 ## Stop or troubleshoot
 
