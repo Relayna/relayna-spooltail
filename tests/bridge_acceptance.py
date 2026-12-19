@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import sys
 import tempfile
+import time
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import grpc
 
 from grpc_acceptance import assert_startup_rejected, env, identity, rejected, start
 from relayna_spooltail import (
+    ConflictError,
     SettlementAction,
     SpooltailCheckpointStore,
     SpooltailClient,
@@ -44,6 +46,91 @@ async def stale(operation):
     except StaleLeaseError:
         return
     raise AssertionError("stale worker succeeded")
+
+
+async def conflict(operation):
+    try:
+        await operation
+    except ConflictError as exc:
+        assert not isinstance(exc, StaleLeaseError)
+        return
+    raise AssertionError("expected a conflict")
+
+
+def effect_states(**changes):
+    pending = dict(
+        version="1",
+        operation_version="v1",
+        fingerprint="task-hash",
+        request_key="provider-key",
+        deadline_ms=int(time.time() * 1000) + 60000,
+        revision=1,
+        state="pending",
+        **changes,
+    )
+    return json.dumps(pending), json.dumps({**pending, "state": "reserved", "revision": 2})
+
+
+async def transitions(connection, store, foreign):
+    caps = await connection.get_capabilities()
+    assert caps.atomic_checkpoints and caps.effect_reservations
+    await connection.publish("jobs", {"task_id": "job", "event_id": "queued"})
+    lease = await connection.claim("jobs", "workers")
+    progress = {"task_id": "job", "event_id": "one", "status": "running"}
+    done = {"task_id": "job", "event_id": "two", "status": "completed"}
+    kwargs = dict(status_topic="status", event=progress)
+    await rejected(
+        grpc.StatusCode.UNAUTHENTICATED,
+        foreign.checkpoint_and_publish(lease, "job", None, "secret", **kwargs),
+    )
+    await conflict(store.checkpoint_and_defer(lease, "job", "missing", "new", delay_ms=1))
+    assert await store.read("job") is None
+    for _ in range(2):
+        await store.checkpoint_and_defer(lease, "job", None, "handle", delay_ms=1)
+    fresh = await connection.claim("jobs", "workers", wait_ms=2000)
+    assert fresh.deferrals == 1
+    await stale(store.checkpoint_and_publish(lease, "job", "handle", "stale", **kwargs))
+    await conflict(store.checkpoint_and_publish(fresh, "job", None, "bad", **kwargs))
+    assert await store.read("job") == "handle"
+    assert not await connection.history("status", "job")
+    offset = await store.checkpoint_and_publish(fresh, "job", "handle", "private", **kwargs)
+    await conflict(store.checkpoint_and_publish(fresh, "job", "handle", "other", **kwargs))
+    finish = dict(status_topic="status", event=done)
+    await conflict(store.checkpoint_and_complete(fresh, "job", None, "final", **finish))
+    assert await store.read("job") == "private"
+    last = await store.checkpoint_and_complete(fresh, "job", "private", "final", **finish)
+    assert last > offset
+    assert [r.event for r in await connection.history("status", "job")] == [progress, done]
+    assert await connection.claim("jobs", "workers") is None
+    return fresh, kwargs, finish, offset, last
+
+
+async def reservations(c, db):
+    for i in range(8):
+        task = f"dispatch-{i}"
+        key = f"relayna:bridge:prod:reports:{task}"
+        await c.publish("reports.tasks", {"task_id": task, "event_id": "work"})
+        lease = await c.claim("reports.tasks", "workers")
+        old, new = effect_states()
+        assert await db.compare_and_set(key, None, old)
+        reserve = db.reserve_effect(lease, key, old, new)
+        cancel = c.request_cancellation(
+            "reports.tasks", task, status_topic="reports.status", cancel_topic="reports.cancel"
+        )
+        if i == 0:
+            await reserve
+            await conflict(cancel)
+        elif i == 1:
+            await cancel
+            await conflict(reserve)
+        else:
+            results = await asyncio.gather(reserve, cancel, return_exceptions=True)
+            assert sum(isinstance(r, ConflictError) for r in results) == 1, results
+            assert any(r is None or isinstance(r, int) for r in results)
+        cancelled = bool(await c.history("reports.cancel", task))
+        assert await db.read(key) == (old if cancelled else new)
+        await conflict(db.reserve_effect(lease, key, old, new))
+        await c.settle(lease, SettlementAction.ACK)
 
 
 async def exercise(directory, mode):
@@ -137,7 +224,15 @@ async def exercise(directory, mode):
         await asyncio.sleep(0.15)
         await stale(c.publish_progress(expired, "status", progress))
 
-    # start() kills the process. Reopen the same volume only after wait().
+    # start() kills the process and waits. Reproduce the 0.3 coordinator
+    # with its original private values and an expired lease still on disk.
+    with closing(sqlite3.connect(directory / "data" / "index.sqlite")) as db:
+        db.executescript("""
+            DROP TABLE bridge_pending;
+            DROP TABLE bridge_receipts;
+            DROP TABLE bridge_deferrals;
+            DROP TABLE bridge_effects;
+        """)
     async with client(config) as (c, _):
         assert await store(c).read("k") == winner
         assert await store(c, "finance").read("k") == "private"
@@ -150,6 +245,27 @@ async def exercise(directory, mode):
         await stale(c.settle(expired, SettlementAction.ACK))
         assert await c.complete(current, "status", terminal) == 3
         assert [v.event for v in await c.history("status", "t")] == [progress, terminal]
+
+        foreign = SpooltailCheckpointStore(c, namespace="finance", token=tokens["reports"])
+        lease, kwargs, finish, offset, last = await transitions(c, store(c), foreign)
+        await reservations(c, store(c))
+
+    async with client(config) as (c, _):
+        db = store(c)
+        assert (
+            await db.checkpoint_and_publish(lease, "job", "handle", "private", **kwargs) == offset
+        )
+        assert await db.checkpoint_and_complete(lease, "job", "private", "final", **finish) == last
+        assert await db.read("job") == "final"
+        assert await c.claim("jobs", "workers") is None
+        await conflict(
+            c.request_cancellation(
+                "reports.tasks",
+                "dispatch-0",
+                status_topic="reports.status",
+                cancel_topic="reports.cancel",
+            )
+        )
 
 
 async def sdk_job(directory):
@@ -218,6 +334,55 @@ async def sdk_job(directory):
 
             if not first:
                 await sdk_effect_and_stream(store, descriptor)
+                await sdk_record_reservation(c, store)
+
+
+async def sdk_record_reservation(c, store):
+    # Exercise the pinned SDK model and its exact wire encoding. Portable
+    # EffectBridge continues to use the two-method CheckpointStore protocol.
+    from relayna.bridge._effects import _Effect
+
+    key = "relayna:bridge:test:billing:payment"
+    await c.publish("billing.tasks", {"task_id": "payment", "event_id": "job"})
+    lease = await c.claim("billing.tasks", "workers")
+    question = "b" * 32
+    command = dict(
+        action="approve",
+        interaction_id="vote",
+        question_id=question,
+        expected_revision=0,
+        input={"approved": True},
+    )
+    await c.publish(
+        "billing.feedback", {"task_id": "payment", "event_id": "vote", "payload": command}
+    )
+    record = _Effect.model_validate_json(
+        effect_states(
+            question_id=question, announced=True, cursor="vote", decision=True, decision_id="vote"
+        )[0]
+    )
+    old = record.model_dump_json()
+    assert await store.compare_and_set(key, None, old)
+    seal = await c.seal_feedback(lease, "billing.status", "billing.feedback", after="vote")
+    new = _Effect.model_validate(
+        {**record.model_dump(), "state": "reserved", "revision": 2, "seal": seal}
+    ).model_dump_json()
+    await store.reserve_effect(lease, key, old, new)
+    assert await store.read(key) == new
+    await conflict(store.reserve_effect(lease, key, old, new))
+    completed = _Effect.model_validate(
+        {**json.loads(new), "state": "completed", "revision": 3, "result": "charged"}
+    ).model_dump_json()
+    await store.checkpoint_and_complete(
+        lease,
+        key,
+        new,
+        completed,
+        finalization_id=seal,
+        status_topic="billing.status",
+        event={"task_id": "payment", "event_id": "finished", "status": "completed"},
+    )
+    assert await store.read(key) == completed
 
 
 async def sdk_effect_and_stream(store, descriptor):
@@ -308,4 +473,4 @@ if __name__ == "__main__":
         for mode in ["shared", "partitioned"]:
             with tempfile.TemporaryDirectory() as temp:
                 asyncio.run(asyncio.wait_for(exercise(Path(temp), mode), 30))
-        print("PASS: TLS checkpoints, access controls, crash recovery and fenced progress")
+        print("PASS: TLS checkpoints, atomic transitions, fenced progress and cancellation races")

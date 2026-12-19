@@ -6,6 +6,10 @@ service Spooltail {
   rpc GetCapabilities(Empty) returns (Capabilities);
   rpc ReadCheckpoint(CheckpointKey) returns (CheckpointValue);
   rpc CompareAndSetCheckpoint(CheckpointUpdate) returns (CheckpointResult);
+  rpc CheckpointAndDefer(BridgeDeferral) returns (Empty);
+  rpc CheckpointAndPublish(BridgeEvent) returns (Offset);
+  rpc CheckpointAndComplete(BridgeEvent) returns (Offset);
+  rpc ReserveEffect(BridgeTransition) returns (Empty);
   rpc PublishProgress(ProgressRequest) returns (Offset);
   rpc Latest(Task) returns (Record);
   rpc History(Task) returns (Page);
@@ -47,6 +51,8 @@ message Capabilities {
   bool deferred_wakes = 3;
   bool private_checkpoints = 4;
   bool fenced_progress = 5;
+  bool atomic_checkpoints = 6;
+  bool effect_reservations = 7;
 }
 // Private state is independent of stream group offsets and task history.
 message CheckpointKey {
@@ -64,6 +70,26 @@ message CheckpointUpdate {
   string value = 3;
 }
 message CheckpointResult { bool applied = 1; }
+// The worker presents its current lease and a private conditional update.
+// Neither the key nor the checkpoint value enters the published event.
+message BridgeTransition {
+  string topic = 1;
+  string group = 2;
+  int64 offset = 3;
+  int64 generation = 4;
+  string task_id = 5;
+  CheckpointUpdate update = 6;
+}
+message BridgeDeferral {
+  BridgeTransition transition = 1;
+  int64 delay_ms = 2;
+}
+message BridgeEvent {
+  BridgeTransition transition = 1;
+  Publish status = 2;
+  // Only for completion of a task with sealed feedback.
+  optional string finalization_id = 3;
+}
 message ProgressRequest {
   string topic = 1;
   string group = 2;

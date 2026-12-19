@@ -60,7 +60,55 @@ async def run_job_worker(job_options):
 - Each successful update commits on the synchronous SQLite coordinator. Records have no automatic expiry and consume disk independently of topic retention. They never enter the event journal, public history, stream group offsets or dashboard. Back up the [whole offline volume](delivery.md#recover-with-the-same-volume).
 - `GetCapabilities` reports the broker version, counted deferrals, configured control wakes, private checkpoint support and lease-checked progress. Older brokers return gRPC `UNIMPLEMENTED`. `Ping` is unchanged.
 - Native workers can call `await client.publish_progress(lease, status_topic, event)`. The broker checks the active generation, work offset, group, deadline and task ID, including on duplicate requests. A nonterminal status on a separate topic leaves the lease active. Stop on `StaleLeaseError`. Use `complete` for a terminal result.
-- SDK 1.19.0 accepts the checkpoint adapter directly. Its portable backend still uses ordinary `Append` for progress and performs a counted deferral to check job compatibility. The new RPCs are opt-in. A checkpoint write, status append and lease settlement are separate operations. Use the SDK's recovery and upstream idempotency rules.
+- SDK 1.19.0 accepts the checkpoint adapter directly. Its portable backend still uses ordinary `Append` for progress and performs a counted deferral to check job compatibility. In that adapter a checkpoint write, status append and lease settlement remain separate operations. Use the SDK's recovery and upstream idempotency rules.
+
+### Atomic Bridge transitions
+
+Spooltail 0.4.0 adds four native methods to `SpooltailCheckpointStore`. These require the same TLS connection and namespace credential as ordinary checkpoint writes. The portable Relayna SDK 1.19.0 adapter continues to call `read` and `compare_and_set`. To use the stronger guarantees, call these methods explicitly from a worker that holds a Spooltail lease.
+
+Check `(await client.get_capabilities()).atomic_checkpoints` before accepting work that depends on these guarantees. Use a unique checkpoint key per operation. Each call compares the **entire** prior string, including whitespace, and checks the lease, generation, task ID and deadline. A new key takes `expected=None`.
+
+| Python method | What commits with the conditional write | Retry after a lost reply |
+| --- | --- | --- |
+| `checkpoint_and_defer` | One counted deferral for 1–3,600,000 ms, including configured control wakes | Repeat the original request with the original lease and delay. |
+| `checkpoint_and_publish` | One nonterminal status. The worker keeps the lease. | Repeat with the original event ID and payload. |
+| `checkpoint_and_complete` | A terminal status and settlement of that lease. Pass `finalization_id` for sealed success. | Repeat with the original event, lease and seal. |
+| `reserve_effect` | A single permission to attempt the provider call | Stop and reconcile. A duplicate always fails. |
+
+For example, a poller can save a provider handle and release work in one request. A replacement worker reads the saved handle and resumes polling.
+
+```python
+import json
+
+
+async def park_job(store, lease, key, previous, handle):
+    value = json.dumps({"job_id": handle, "state": "polling"})
+    await store.checkpoint_and_defer(lease, key, previous, value, delay_ms=5_000)
+
+
+async def finish_job(store, lease, key, previous, result):
+    task = lease.record.event["task_id"]
+    return await store.checkpoint_and_complete(
+        lease, key, previous, json.dumps({"state": "completed", "result": result}),
+        status_topic="reports.status",
+        event={"task_id": task, "event_id": "report-ready", "status": "completed"},
+    )
+```
+
+The first three operations return the saved receipt on an exact retry, even if the lease has since changed. This never reapplies the private write or renews ownership. A different request using that receipt raises `ConflictError`. Stop work on `StaleLeaseError`. On a conditional conflict, reload the current checkpoint and reassess the operation. While a status is being appended, a competing write to its key can fail with gRPC `FAILED_PRECONDITION`.
+
+The broker stages private data in the coordinator before appending a public event. Only the event goes to the journal. At startup, the broker applies a staged update when the matching event survived and discards the update otherwise. The coordinator stores receipts independently of history retention. Keep the entire volume together and allow disk space for checkpoints, reservations and receipts.
+
+### Reserve an external effect
+
+Check `effect_reservations` before starting. Use the Relayna service topics `<service>.tasks`, `.status`, `.feedback` and `.cancel` and the key `relayna:bridge:<deployment>:<service>:<task_id>`. Use a trusted worker to validate the task, authorize the operation and decide whether approval is required. Keep every participant on the same namespace, service and cancellation protocol.
+
+1. Save the Relayna v1 pending effect. For interactive work, record the decision and cursor and call `client.seal_feedback` through the last processed feedback ID. Keep the full feedback history available. The broker checks the seal, the affirmative decision for this question at revision zero and any intervening refusal. Missing approval, gaps and refusals block reservation.
+2. Prepare the reserved record by changing only `state` to `reserved`, increasing `revision` by one and setting `seal` for interactive work. Pass the exact saved string and the new serialized record to `await store.reserve_effect(lease, key, pending, reserved)`.
+3. Dispatch only after confirmed success. A prior cancellation prevents reservation. Once reserved, new cancellation requests and additional reservations for that service and task fail, including after lease reassignment or restart.
+4. Use the original provider request key to reconcile a lost response or crash. The broker cannot determine whether an external system acted. Record an unknown outcome when the provider cannot confirm it. Save a known outcome and settle work with `checkpoint_and_complete`.
+
+A reservation records the dispatch decision permanently, even if the private value changes later. Never reuse a task ID for a new effect. Ordinary checkpoint writes and general topic access remain trusted interfaces. They do not enforce business policy or make an external provider call transactional.
 
 ## Try replay with curl or WebSocket
 

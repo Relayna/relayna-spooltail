@@ -76,19 +76,21 @@ The driver shuffles the original IDs with seed 42 and alternates WebSocket feedb
 
 JSON output reports nearest-rank wake percentiles from client dispatch to receipt of the claim. Parking throughput includes publish, claim and defer. Drain throughput includes waiter registration, dashboard checks, control delivery, history reads and completion. Restart timing includes the kill, startup, reconnect and first queue check. These are serial end-to-end measurements with the dashboard enabled. Record image identity, mode and machine load when comparing trials. Use separate load tests to size concurrent clients or estimate saturation.
 
-## Packed journal recovery
+## Bridge and packed journal recovery
 
-These suites use a dedicated broker build with fault hooks. Use a disposable development environment with permission to mount local disk images. Stop if you cannot isolate the test filesystem. Rebuild the normal broker before any other use.
+These suites use a dedicated broker build with fault hooks. Use a disposable development environment with permission to mount local disk images. Stop if you cannot isolate the test filesystem. Build the normal release binary first. Keep it available for the clean restart after each injected crash.
 
 ```sh
-cargo build --release --locked --features pack-fault-injection
+cargo build --release --locked --target-dir target/fault --features pack-fault-injection
+export SPOOLTAIL_PACK_TEST_BROKER="$PWD/target/fault/release/spooltail"
+uv run --project python --locked --no-editable python tests/bridge_crash.py
 uv run --project python --locked python tests/packed_journal_acceptance.py
 uv run --project python --locked python tests/packed_journal_disk_full.py
 uv run --project python --locked python tests/packed_journal_retirement.py
-cargo build --release --locked
+unset SPOOLTAIL_PACK_TEST_BROKER
 ```
 
-CI runs these suites. The disk-full suite creates and fills its own filesystem image. Linux requires `mkfs.ext4`, loop mounting, and root or passwordless sudo for the mount. On macOS the suite uses an APFS disk image. It checks admission, failed pack writes, SQLite manifest commits, and foreground publishes. The ext4 cases also verify truncation of a partially written journal frame. The retirement suite checks interrupted deletion and receipt recovery after removing a partition index.
+CI runs these suites. The Bridge suite kills brokers before and after coordinator commits and journal sync, then reopens each directory in its original index mode. It verifies private state, public history, lease ownership, duplicate receipts and single-use reservations. The disk-full suite creates and fills its own filesystem image. Linux requires `mkfs.ext4`, loop mounting, and root or passwordless sudo for the mount. On macOS the suite uses an APFS disk image. It checks admission, failed pack writes, SQLite manifest commits, and foreground publishes. The ext4 cases also verify truncation of a partially written journal frame. The retirement suite checks interrupted deletion and receipt recovery after removing a partition index.
 
 For the full-VM power-cut suite, build the same fault-injection binary for Linux ARM64. Run the driver on an Apple Silicon Mac with Lima and uv installed.
 
