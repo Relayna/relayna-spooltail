@@ -170,9 +170,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends libprotobuf-dev protobuf-compiler
           uv run --project python --locked --no-editable --extra numpy --with . python tests/replay_sdk_acceptance.py --native
 
+      - name: Build fault-injection broker separately
+        run: |
+          cargo build --target-dir target/fault --release --locked --features pack-fault-injection
+          echo "SPOOLTAIL_PACK_TEST_BROKER=$PWD/target/fault/release/spooltail" >> "$GITHUB_ENV"
+
+      - name: Kill and reopen brokers during Bridge transitions
+        run: uv run --project python --locked --no-editable python tests/bridge_crash.py
+
       - name: Run packed journal crash recovery tests
         run: |
-          cargo build --release --locked --features pack-fault-injection
           uv run --project python --locked --no-editable python tests/packed_journal_acceptance.py
 
       - name: Run packed journal disk-full recovery tests on ext4

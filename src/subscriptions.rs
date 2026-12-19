@@ -679,6 +679,16 @@ impl Store {
         group: &str,
         request: &crate::Settlement,
     ) -> Result<()> {
+        self.settle_with(topic, group, request, |_| Ok(()))
+    }
+
+    pub(crate) fn settle_with(
+        &mut self,
+        topic: &str,
+        group: &str,
+        request: &crate::Settlement,
+        before_commit: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
         let action = request.action.as_str();
         let (offset, generation, delay_ms) = (request.offset, request.generation, request.delay_ms);
         let reason = request.reason.as_deref();
@@ -732,6 +742,7 @@ impl Store {
                 ON CONFLICT(offset,name) DO UPDATE SET generation=excluded.generation,reason=excluded.reason",
                 params![offset,group,generation,text])?;
         }
+        before_commit(&tx)?;
         tx.commit()?;
         if self.work.lease_limits {
             self.claim_waiters.wake_all();

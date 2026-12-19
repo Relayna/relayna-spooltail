@@ -4,7 +4,7 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-**Source version 0.3.0** adds [private Bridge checkpoints](docs/clients.md#private-bridge-checkpoints), capability discovery and lease-checked progress. Relayna SDK 1.19.0 can use this checkpoint store without a Redis server. [Back up the volume](docs/deployment.md#upgrade-to-030) before upgrading.
+**Source version 0.4.0** lets workers [save a private Bridge checkpoint together with deferral, progress or completion](docs/clients.md#atomic-bridge-transitions) and reserve external effects once. Relayna SDK 1.19.0 can use the private checkpoint store without Redis. The atomic operations are opt-in for native workers. [Back up the volume](docs/deployment.md#upgrade-to-040) before upgrading.
 
 **[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. The broker remains a prototype. It has one writer per data directory, no general broker authentication, no broker replication and no automatic failover. Keep both listeners private.
 

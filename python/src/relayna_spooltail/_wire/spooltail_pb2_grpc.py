@@ -56,6 +56,26 @@ class SpooltailStub(object):
                 request_serializer=spooltail__pb2.CheckpointUpdate.SerializeToString,
                 response_deserializer=spooltail__pb2.CheckpointResult.FromString,
                 _registered_method=True)
+        self.CheckpointAndDefer = channel.unary_unary(
+                '/spooltail.v1.Spooltail/CheckpointAndDefer',
+                request_serializer=spooltail__pb2.BridgeDeferral.SerializeToString,
+                response_deserializer=spooltail__pb2.Empty.FromString,
+                _registered_method=True)
+        self.CheckpointAndPublish = channel.unary_unary(
+                '/spooltail.v1.Spooltail/CheckpointAndPublish',
+                request_serializer=spooltail__pb2.BridgeEvent.SerializeToString,
+                response_deserializer=spooltail__pb2.Offset.FromString,
+                _registered_method=True)
+        self.CheckpointAndComplete = channel.unary_unary(
+                '/spooltail.v1.Spooltail/CheckpointAndComplete',
+                request_serializer=spooltail__pb2.BridgeEvent.SerializeToString,
+                response_deserializer=spooltail__pb2.Offset.FromString,
+                _registered_method=True)
+        self.ReserveEffect = channel.unary_unary(
+                '/spooltail.v1.Spooltail/ReserveEffect',
+                request_serializer=spooltail__pb2.BridgeTransition.SerializeToString,
+                response_deserializer=spooltail__pb2.Empty.FromString,
+                _registered_method=True)
         self.PublishProgress = channel.unary_unary(
                 '/spooltail.v1.Spooltail/PublishProgress',
                 request_serializer=spooltail__pb2.ProgressRequest.SerializeToString,
@@ -240,6 +260,30 @@ class SpooltailServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def CompareAndSetCheckpoint(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CheckpointAndDefer(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CheckpointAndPublish(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CheckpointAndComplete(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ReserveEffect(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -459,6 +503,26 @@ def add_SpooltailServicer_to_server(servicer, server):
                     servicer.CompareAndSetCheckpoint,
                     request_deserializer=spooltail__pb2.CheckpointUpdate.FromString,
                     response_serializer=spooltail__pb2.CheckpointResult.SerializeToString,
+            ),
+            'CheckpointAndDefer': grpc.unary_unary_rpc_method_handler(
+                    servicer.CheckpointAndDefer,
+                    request_deserializer=spooltail__pb2.BridgeDeferral.FromString,
+                    response_serializer=spooltail__pb2.Empty.SerializeToString,
+            ),
+            'CheckpointAndPublish': grpc.unary_unary_rpc_method_handler(
+                    servicer.CheckpointAndPublish,
+                    request_deserializer=spooltail__pb2.BridgeEvent.FromString,
+                    response_serializer=spooltail__pb2.Offset.SerializeToString,
+            ),
+            'CheckpointAndComplete': grpc.unary_unary_rpc_method_handler(
+                    servicer.CheckpointAndComplete,
+                    request_deserializer=spooltail__pb2.BridgeEvent.FromString,
+                    response_serializer=spooltail__pb2.Offset.SerializeToString,
+            ),
+            'ReserveEffect': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReserveEffect,
+                    request_deserializer=spooltail__pb2.BridgeTransition.FromString,
+                    response_serializer=spooltail__pb2.Empty.SerializeToString,
             ),
             'PublishProgress': grpc.unary_unary_rpc_method_handler(
                     servicer.PublishProgress,
@@ -729,6 +793,114 @@ class Spooltail(object):
             '/spooltail.v1.Spooltail/CompareAndSetCheckpoint',
             spooltail__pb2.CheckpointUpdate.SerializeToString,
             spooltail__pb2.CheckpointResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CheckpointAndDefer(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/CheckpointAndDefer',
+            spooltail__pb2.BridgeDeferral.SerializeToString,
+            spooltail__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CheckpointAndPublish(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/CheckpointAndPublish',
+            spooltail__pb2.BridgeEvent.SerializeToString,
+            spooltail__pb2.Offset.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CheckpointAndComplete(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/CheckpointAndComplete',
+            spooltail__pb2.BridgeEvent.SerializeToString,
+            spooltail__pb2.Offset.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReserveEffect(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/spooltail.v1.Spooltail/ReserveEffect',
+            spooltail__pb2.BridgeTransition.SerializeToString,
+            spooltail__pb2.Empty.FromString,
             options,
             channel_credentials,
             insecure,
