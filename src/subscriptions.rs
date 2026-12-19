@@ -607,6 +607,12 @@ impl Store {
             self.validate_partition(partition)?;
         }
         self.admit_disk_write(0, false)?;
+        let profile = self.profiles.queue(topic, group);
+        if let Some(p) = profile
+            && p.full(&self.db, topic, now()?)?
+        {
+            return Ok(None);
+        }
         let through = leased_prefix(&self.db, topic, group, partition)?;
         // Borrow the connection immutably so the record can be read through
         // the same transaction before committing the lease and fairness turn.
@@ -636,6 +642,9 @@ impl Store {
             params![topic, group, offset, generation, until, wake_after],
             |row| row.get(0),
         )?;
+        if let Some(p) = profile {
+            p.claimed(&tx, topic, offset, now()?)?;
+        }
         let deferrals = u64::try_from(deferrals)?;
         tx.commit()?;
         if let Some((service, placed)) = expired {
@@ -743,10 +752,19 @@ impl Store {
                 params![offset,group,generation,text])?;
         }
         before_commit(&tx)?;
+        // Close the race with a provider hint during submission or polling.
+        if action == "defer"
+            && let Some(profile) = self.profiles.queue(topic, group)
+            && profile.webhook_secret.is_some()
+        {
+            profile.wake_deferred(&tx, offset)?;
+        }
         tx.commit()?;
         if self.work.lease_limits {
             self.claim_waiters.wake_all();
-        } else if matches!(action, "retry" | "defer" | "renew") {
+        } else if matches!(action, "retry" | "defer" | "renew")
+            || self.profiles.queue(topic, group).is_some()
+        {
             self.claim_waiters.wake(topic);
         }
         if action == "retry" {

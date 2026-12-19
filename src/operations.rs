@@ -240,6 +240,9 @@ async fn overview(State(b): State<Broker>) -> Reply {
                 .context("operator metrics disabled")?
                 .summary(now()?);
             view["partitions"] = json!(s.partition_ids());
+            if !s.profiles.0.is_empty() {
+                view["bridge"] = s.profiles.dashboard(&s.db, None)?;
+            }
             view["waiting_input"] = waiting_summary(&s.db, None)?;
             view["waiting_workers"] = json!(
                 s.claim_waiters
@@ -680,10 +683,21 @@ fn current_waits(
            AND (?3 IS NULL OR name=?3) ORDER BY visible_at,name LIMIT 33",
         )?
         .query_map(params![offset, at, group], |r| {
-            Ok(json!({
-                "group": r.get::<_,String>(0)?, "eligible_at_ms": r.get::<_,i64>(1)?,
+            let group: String = r.get(0)?;
+            let mut detail = json!({
+                "group": group, "eligible_at_ms": r.get::<_,i64>(1)?,
                 "deferrals": r.get::<_,i64>(2)?, "wake_on_control": watch && r.get::<_,bool>(3)?
-            }))
+            });
+            if s.profiles.queue(topic,&group).is_some_and(|p|p.webhook_secret.is_some()) {
+                let enabled:bool=s.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records r JOIN bridge_runs b ON b.task=r.task
+                     WHERE r.offset=? AND b.service||'.tasks'=r.topic AND b.phase IN ('polling','intent') AND b.deadline>?)",
+                    params![offset,at],|r|r.get(0))?;
+                if enabled {
+                    detail["wake_on_webhook"]=json!(true);
+                }
+            }
+            Ok(detail)
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
@@ -1003,7 +1017,7 @@ async fn tasks(State(b): State<Broker>, Query(q): Query<Tasks>) -> Reply {
     }
     let task = scan.query.task_id.clone();
     let mut view = scan.result();
-    let (topics, partitions, groups, waiting) = b
+    let (topics, partitions, groups, waiting, bridge) = b
         .run(move |s| {
             Ok((
                 // Seek once per topic instead of walking every index entry on every page.
@@ -1021,9 +1035,16 @@ async fn tasks(State(b): State<Broker>, Query(q): Query<Tasks>) -> Reply {
                     "SELECT DISTINCT name FROM dashboard_groups ORDER BY name",
                 )?,
                 waiting_summary(&s.db, task.as_deref())?,
+                task.as_ref()
+                    .filter(|_| !s.profiles.0.is_empty())
+                    .map(|id| s.profiles.dashboard(&s.db, Some(id)))
+                    .transpose()?,
             ))
         })
         .await?;
+    if let Some(bridge) = bridge {
+        view["bridge"] = bridge;
+    }
     view["waiting_input"] = waiting;
     view["groups"] = groups;
     view["topics"] = topics;

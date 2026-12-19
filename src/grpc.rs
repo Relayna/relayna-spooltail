@@ -83,7 +83,7 @@ impl Api {
 
 fn status(error: anyhow::Error) -> Status {
     match error.downcast_ref::<Problem>() {
-        Some(Problem::Capacity | Problem::ServiceQuota) => {
+        Some(Problem::Capacity | Problem::ServiceQuota | Problem::BridgeQuota) => {
             Status::resource_exhausted(error.to_string())
         }
         Some(Problem::Missing) => Status::not_found(error.to_string()),
@@ -187,9 +187,15 @@ impl Spooltail for Api {
         &self,
         _: Request<Empty>,
     ) -> Result<Response<wire::Capabilities>, Status> {
-        let deferred_wakes = self
+        let (deferred_wakes, bridge_profiles, webhook_wakes) = self
             .0
-            .run(|s| Ok(s.work.wake_deferred))
+            .run(|s| {
+                Ok((
+                    s.work.wake_deferred,
+                    !s.profiles.0.is_empty(),
+                    s.profiles.has_hooks(),
+                ))
+            })
             .await
             .map_err(status)?;
         Ok(Response::new(wire::Capabilities {
@@ -200,6 +206,8 @@ impl Spooltail for Api {
             fenced_progress: true,
             atomic_checkpoints: self.1.enabled(),
             effect_reservations: self.1.enabled(),
+            bridge_profiles,
+            webhook_wakes,
         }))
     }
 
@@ -845,12 +853,13 @@ pub struct Listener {
     tls: bool,
 }
 
-pub const SETTINGS: [&str; 5] = [
+pub const SETTINGS: [&str; 6] = [
     "SPOOLTAIL_GRPC_LISTEN",
     "SPOOLTAIL_GRPC_TLS_CERT",
     "SPOOLTAIL_GRPC_TLS_KEY",
     "SPOOLTAIL_GRPC_TLS",
     "SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE",
+    "SPOOLTAIL_BRIDGE_PROFILES_FILE",
 ];
 
 impl Listener {
@@ -860,12 +869,12 @@ impl Listener {
 
     async fn bind(
         broker: Broker,
-        settings: [Option<std::ffi::OsString>; 5],
+        settings: [Option<std::ffi::OsString>; 6],
     ) -> Result<Option<Self>> {
-        let [addr, cert, key, mode, keys] = settings;
-        if addr.is_none() && cert.is_none() && key.is_none() && mode.is_none() && keys.is_none() {
+        if settings.iter().all(Option::is_none) {
             return Ok(None);
         }
+        let [addr, cert, key, mode, keys, profiles] = settings;
         let tls = match mode.as_deref() {
             None => true,
             Some(value) if value == "on" => true,
@@ -898,6 +907,11 @@ impl Listener {
             }
         }
         let credentials = checkpoints::Credentials::load(keys.as_deref().map(Path::new), tls)?;
+        if let Some(file) = profiles {
+            let profiles =
+                crate::bridge::Profiles::load(Path::new(&file), |ns| credentials.contains(ns))?;
+            broker.run(move |s| s.configure_profiles(profiles)).await?;
+        }
         let server = builder.add_service(service(broker, credentials));
         let listener = TcpListener::bind(addr)
             .await

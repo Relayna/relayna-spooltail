@@ -57,7 +57,7 @@ async def run_job_worker(job_options):
 
 - `ReadCheckpoint` and `CompareAndSetCheckpoint` take a namespace and a key. Provide the namespace token as gRPC `authorization` metadata using the Bearer scheme. Namespaces follow the normal 256-byte identifier limit. Keys are 1–1,024 UTF-8 bytes without control characters. Values are opaque strings up to 900 KiB each. Tokens must be 32–256 printable ASCII bytes without spaces.
 - `read(key)` returns `None` for absence. `compare_and_set(key, expected, value)` creates only when absent if `expected` is `None`, otherwise replaces only a byte-for-byte match. The empty string is a value. A mismatch returns false. On a lost response, reread the record before deciding what to do.
-- Each successful update commits on the synchronous SQLite coordinator. Records have no automatic expiry and consume disk independently of topic retention. They never enter the event journal, public history, stream group offsets or dashboard. Back up the [whole offline volume](delivery.md#recover-with-the-same-volume).
+- Each successful update commits on the synchronous SQLite coordinator. Records have no automatic expiry and consume disk independently of topic retention. Raw values never enter the event journal, public history, stream group offsets or dashboard. Explicitly configured profiles can show selected operational fields. Back up the [whole offline volume](delivery.md#recover-with-the-same-volume).
 - `GetCapabilities` reports the broker version, counted deferrals, configured control wakes, private checkpoint support and lease-checked progress. Older brokers return gRPC `UNIMPLEMENTED`. `Ping` is unchanged.
 - Native workers can call `await client.publish_progress(lease, status_topic, event)`. The broker checks the active generation, work offset, group, deadline and task ID, including on duplicate requests. A nonterminal status on a separate topic leaves the lease active. Stop on `StaleLeaseError`. Use `complete` for a terminal result.
 - SDK 1.19.0 accepts the checkpoint adapter directly. Its portable backend still uses ordinary `Append` for progress and performs a counted deferral to check job compatibility. In that adapter a checkpoint write, status append and lease settlement remain separate operations. Use the SDK's recovery and upstream idempotency rules.
@@ -109,6 +109,63 @@ Check `effect_reservations` before starting. Use the Relayna service topics `<se
 4. Use the original provider request key to reconcile a lost response or crash. The broker cannot determine whether an external system acted. Record an unknown outcome when the provider cannot confirm it. Save a known outcome and settle work with `checkpoint_and_complete`.
 
 A reservation records the dispatch decision permanently, even if the private value changes later. Never reuse a task ID for a new effect. Ordinary checkpoint writes and general topic access remain trusted interfaces. They do not enforce business policy or make an external provider call transactional.
+
+### Bridge service profiles
+
+Spooltail 0.5.0 can limit a Bridge worker group, show a redacted view of its operations, and wake a deferred Relayna SDK 1.19.0 job when a provider sends a callback. All three features are opt-in. First configure [private checkpoints](#private-bridge-checkpoints). Use a new, separate secret for each service's callback adapter. Never reuse a namespace token.
+
+Create a protected profile file outside the checkout. This example uses the existing `reports` checkpoint namespace, service `reports`, deployment `test` and the SDK's default work group. Keep the file private. Each top-level name is a service.
+
+```sh
+(umask 077 && python3 - <<'PY'
+import json, secrets
+profile = {
+    "namespace": "reports", "deployment": "test", "group": "reports.workers",
+    "max_in_flight": 8, "max_claims_per_minute": 120,
+    "webhook_secret": secrets.token_urlsafe(32), "max_wakes_per_minute": 60,
+}
+with open("profiles.json", "x") as f:
+    json.dump({"reports": profile}, f)
+PY
+)
+export SPOOLTAIL_BRIDGE_PROFILES_FILE="$PWD/profiles.json"
+```
+
+Restart the broker. The service and deployment names must each be 1–64 ASCII characters, start with a letter or digit and otherwise use letters, digits, underscores, periods or hyphens. Configure up to 64 services. A profile applies to exactly `<service>.tasks` and the named group across all partitions, including HTTP workers. It reads keys with prefix `relayna:bridge:<deployment>:<service>:` in the specified namespace. Use distinct service names when deployments share a broker.
+
+| Setting | What it controls |
+| --- | --- |
+| `max_in_flight` | Maximum simultaneous active leases. Acknowledgement, completion, deferral or expiry frees a slot. |
+| `max_claims_per_minute` | Successful claims over a rolling 60 seconds, including initial claims, retries, compatibility deferrals on redelivery and polls. This bounds claim attempts that reach workers. A worker may make more than one upstream call per claim. |
+| `webhook_secret` and `max_wakes_per_minute` | Supply both to enable signed callbacks. Use a random 32–256 character printable ASCII secret without spaces. The limit counts unique accepted deliveries in the last 60 seconds. |
+
+Limits must be positive integers. Omit a claim limit to disable it. At capacity, an immediate claim returns no work and a waiting claim rechecks on release or expiry. The broker keeps the rolling counts across restarts. Existing owner-service quotas still apply. Keep the same service and group on all workers. Other work groups consume independent copies and have independent limits.
+
+`await client.get_capabilities()` reports `bridge_profiles` and `webhook_wakes` for the broker as a whole. Keep the profile file and the gRPC credential file in sync. A profile referencing an unknown namespace prevents startup. Enable the [operator dashboard](dashboard.md#monitor-bridge-services) separately.
+
+### Signed job wake-ups
+
+Keep the broker HTTP listener private. At your HTTPS gateway or trusted adapter, verify the provider's callback and resolve its job handle to the original task. Grant the adapter only the corresponding webhook secret and access to that service's wake route. Accept only a known service and job mapping. The callback carries a hint to poll, never a provider result.
+
+```python
+from relayna_spooltail import bridge_wake_request
+
+
+async def wake_report(http, task_id, provider_delivery_id, secret):
+    body, headers = bridge_wake_request(
+        "reports", task_id, provider_delivery_id, secret=secret,
+    )
+    reply = await http.post("/bridge/v1/wake/reports", content=body, headers=headers)
+    reply.raise_for_status()
+    return reply.json()
+```
+
+Here `http` is an async HTTP client with the trusted gateway as its base URL. Keep the same delivery ID on retries and generate fresh headers each time. Use the exact returned bytes as the body.
+
+- For other languages, send a JSON object containing only string fields `task_id` and `delivery_id`. Each follows the broker's 1–256 byte identifier rules. The body limit is 2 KiB. Set `X-Spooltail-Timestamp` to Unix seconds within five minutes of the broker clock. Set `X-Spooltail-Signature` to `v1=` followed by the hex HMAC-SHA256 of the UTF-8 prefix `v1\n<service>\n<timestamp>\n` followed by the exact body bytes. Each `\n` represents a single newline.
+- HTTP 200 returns `accepted` and `duplicate`. A repeated ID for the same service and task never causes a second wake, including after restart. A different task under the same ID or ambiguous work returns 409. Invalid signatures return 401, missing or ineligible jobs return 404, and exceeding the wake budget returns 429. Preserve delivery IDs through retries. Receipts persist independently of topic retention.
+- The broker accepts an unexpired v1 job in submission intent or polling with one matching pending or voluntarily deferred delivery. A hint during active work waits for deferral or lease reclamation. Multiple pending hints coalesce. Normal retries, terminal settlement and dead-lettering clear pending hints. The broker keeps the lease generation and retry count intact.
+- At the next claim, the broker moves a future `next_poll_ms` to the claim time and advances the polling record's revision. The original request key, job handle, poll count and deadline remain intact. The SDK polls the provider to determine the outcome. Keep a fallback timer for missed or rejected callbacks.
 
 ## Try replay with curl or WebSocket
 

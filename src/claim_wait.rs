@@ -179,6 +179,11 @@ impl Store {
              AND state IN ('retry','pending') AND visible_at>?3",
             )?
             .query_row((topic, group, since), |row| row.get(0))?;
+        let reset = match self.profiles.queue(topic, group) {
+            Some(profile) => profile.rate_reset(&self.db, topic, since)?,
+            None => None,
+        };
+        let next = next.into_iter().chain(reset).min();
         if !self.work.lease_limits {
             return Ok(next);
         }

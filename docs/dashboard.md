@@ -12,7 +12,15 @@ SPOOLTAIL_DASHBOARD=1 \
 
 The dashboard is off by default. The HTML, styles, JavaScript and icons ship in the broker binary. It requires a modern browser with JavaScript enabled. The browser uses the same HTTP origin for all requests.
 
-**Keep the listener on a trusted network.** Operators can read event payloads and requeue dead letters. The broker has no built-in authentication. If you use a gateway, restrict both the dashboard and the underlying HTTP routes. A read-only operator needs the dashboard pages and APIs, plus GET access to work statistics and dead-letter detail. Grant POST access to the [redrive route](workers.md#inspect-and-redrive-dead-letters) only to operators who should requeue work.
+**Keep the listener on a trusted network.** Operators can read event payloads and requeue dead letters. Dashboard routes have no built-in authentication. If you use a gateway, restrict both the dashboard and the underlying HTTP routes. A read-only operator needs the dashboard pages and APIs, plus GET access to work statistics and dead-letter detail. Grant POST access to the [redrive route](workers.md#inspect-and-redrive-dead-letters) only to operators who should requeue work.
+
+## Monitor Bridge services
+
+Enable [Bridge service profiles](clients.md#bridge-service-profiles) on the broker. Overview then shows **Bridge services** with current leases, rolling claim and webhook usage, and counts of polling jobs, streams, approvals, reservations and unknown outcomes. Usage at its configured limit is highlighted. A saturated group can have ready work even when workers cannot claim another task.
+
+**Open operations** links up to five tasks per service to Task explorer. Unknown outcomes come first, then reservations, then other open tasks ordered by deadline. For a reserved effect or an unknown outcome, reconcile with the provider before retrying. A reservation alone cannot tell you whether the provider acted.
+
+Task explorer shows the current checkpoint phase, deadline, next poll, progress or stream sequence for an exact task ID. These fields can be newer than a historical event on the timeline. Only a retained work record on the same service can provide a task link. Counts summarize matching checkpoints and can outlive topic retention. The projection is rebuilt at startup from configured namespaces and updated on each write. It excludes raw checkpoint values, keys, provider handles, request keys, partial text and results. Ordinary event payloads remain visible to dashboard users.
 
 ## Filter a dashboard tab
 

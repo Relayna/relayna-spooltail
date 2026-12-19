@@ -159,9 +159,20 @@ class HelmDeployment(unittest.TestCase):
         for variable, name in files.items():
             self.assertEqual(env["SPOOLTAIL_GRPC_" + variable], mount["mountPath"] + "/" + name)
 
+    def test_profiles_use_only_the_existing_bridge_secret(self):
+        result = template("--set-string", "bridgeSecretName=bridge", "--set", "bridgeProfiles=true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deployment = next(obj for obj in yaml.safe_load_all(result.stdout) if obj["kind"] == "Deployment")
+        pod = deployment["spec"]["template"]["spec"]
+        env = {item["name"]: item["value"] for item in pod["containers"][0]["env"]}
+        self.assertEqual(env["SPOOLTAIL_BRIDGE_PROFILES_FILE"], "/etc/spooltail/bridge/profiles.json")
+        secret = next(v["secret"] for v in pod["volumes"] if v["name"] == "bridge")
+        self.assertIn({"key": "profiles.json", "path": "profiles.json"}, secret["items"])
+
     def test_invalid_values_fail_closed(self):
         for flag, value in [
             ("--set-string", "bridgeSecretName=wrong/name"),
+            ("--set", "bridgeProfiles=true"),
             ("--set-string", "dashboard.enabled=false"),
             ("--set-string", "persistence.keep=false"),
             ("--set-string", "persistence.existingClaim=wrong/name"),

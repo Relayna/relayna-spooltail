@@ -62,6 +62,7 @@ async fn private_state_is_opt_in_and_uses_exact_conditional_writes() -> Result<(
             .code(),
         Code::InvalidArgument
     );
+    assert!(api.1.contains("reports") && !api.1.contains("other"));
     let read = || api.read_checkpoint(authorized(key.clone()));
     assert_eq!(read().await?.into_inner().value, None);
     let write = |expected: Option<&str>, value: &str| {
@@ -226,6 +227,7 @@ async fn checkpoint_credentials_cannot_enable_plaintext_access() -> Result<()> {
         None,
         None,
         Some("off".into()),
+        None,
         None,
     ];
     let listener = Listener::bind(broker.clone(), settings.clone())

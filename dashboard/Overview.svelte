@@ -1,4 +1,5 @@
 <script>
+  import Bridge from "./Bridge.svelte";
   import Button from "./ui/Button.svelte";
   import Card from "./ui/Card.svelte";
   import { aggregate, num, ms, bytes, age } from "./model.mjs";
@@ -49,6 +50,7 @@
       <p id="reserve" class:low>{low ? "Below reserve of " : "Reserve "}{bytes(stats.disk_reserve_bytes)}</p>
     </article>
   </Card>
+  {#if data.bridge}<Bridge bridge={data.bridge} />{/if}
   <div class="split">
     <Card class="graph">
       <div class="row">

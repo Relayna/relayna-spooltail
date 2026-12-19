@@ -255,6 +255,8 @@ class BrokerCapabilities:
     fenced_progress: bool
     atomic_checkpoints: bool = False
     effect_reservations: bool = False
+    bridge_profiles: bool = False
+    webhook_wakes: bool = False
 
 
 class SpooltailClient:
@@ -324,6 +326,8 @@ class SpooltailClient:
             reply.fenced_progress,
             reply.atomic_checkpoints,
             reply.effect_reservations,
+            reply.bridge_profiles,
+            reply.webhook_wakes,
         )
 
     async def publish_progress(

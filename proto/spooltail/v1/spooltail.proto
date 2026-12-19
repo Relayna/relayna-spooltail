@@ -53,6 +53,9 @@ message Capabilities {
   bool fenced_progress = 5;
   bool atomic_checkpoints = 6;
   bool effect_reservations = 7;
+  // At least one profile or wake endpoint is configured on this broker.
+  bool bridge_profiles = 8;
+  bool webhook_wakes = 9;
 }
 // Private state is independent of stream group offsets and task history.
 message CheckpointKey {

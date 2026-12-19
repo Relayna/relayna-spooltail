@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 import grpc
+import httpx
 
 from grpc_acceptance import assert_startup_rejected, env, identity, rejected, start
 from relayna_spooltail import (
@@ -20,6 +21,7 @@ from relayna_spooltail import (
     SpooltailCheckpointStore,
     SpooltailClient,
     StaleLeaseError,
+    bridge_wake_request,
 )
 
 
@@ -32,12 +34,18 @@ def credentials(directory, config):
 
 
 @asynccontextmanager
-async def client(config):
+async def listeners(config):
     roots = Path(config["SPOOLTAIL_GRPC_TLS_CERT"]).read_bytes()
-    async with start(config) as (_, port):
+    async with start(config) as (http, port):
         target = f"localhost:{port}"
         async with SpooltailClient(target, root_certificates=roots) as connection:
-            yield connection, target
+            yield connection, target, http
+
+
+@asynccontextmanager
+async def client(config):
+    async with listeners(config) as (connection, target, _):
+        yield connection, target
 
 
 async def stale(operation):
@@ -144,6 +152,7 @@ async def exercise(directory, mode):
     async with client(config) as (c, target):
         caps = await c.get_capabilities()
         assert not caps.private_checkpoints and caps.counted_deferral
+        assert not caps.bridge_profiles and not caps.webhook_wakes
         assert caps.deferred_wakes and caps.fenced_progress and caps.version
         disabled = SpooltailCheckpointStore(c, namespace="reports", token="x" * 32)
         await rejected(grpc.StatusCode.FAILED_PRECONDITION, disabled.read("k"))
@@ -268,6 +277,124 @@ async def exercise(directory, mode):
         )
 
 
+def profiles(directory, config):
+    secret = secrets.token_urlsafe(32)
+    path = directory / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "reports": {
+                    "deployment": "test",
+                    "namespace": "reports",
+                    "group": "reports.workers",
+                    "max_in_flight": 1,
+                    "max_claims_per_minute": 20,
+                    "webhook_secret": secret,
+                    "max_wakes_per_minute": 2,
+                }
+            }
+        )
+    )
+    config.update(SPOOLTAIL_BRIDGE_PROFILES_FILE=str(path), SPOOLTAIL_DASHBOARD="1")
+    return secret
+
+
+async def hint(http, secret, task, identifier, *, status=200, corrupt=False):
+    body, headers = bridge_wake_request("reports", task, identifier, secret=secret)
+    async with httpx.AsyncClient(base_url=http, trust_env=False) as sender:
+        response = await sender.post(
+            "/bridge/v1/wake/reports", content=body + (b" " if corrupt else b""), headers=headers
+        )
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+async def early_poll(directory, mode):
+    cert, private = identity(directory)
+    config = env(directory, cert, private)
+    config["SPOOLTAIL_INDEX_MODE"] = mode
+    tokens = credentials(directory, config)
+    secret = profiles(directory, config)
+    for service, task, delivery, token in [
+        ("../reports", "task", "id", secret),
+        ("reports", "task", "id", "short"),
+        ("reports", "task", "bad\x00id", secret),
+    ]:
+        try:
+            bridge_wake_request(service, task, delivery, secret=token)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("signed invalid request")
+
+    task = "report + 早"
+    key = f"relayna:bridge:test:reports:{task}"
+    topic, group = "reports.tasks", "reports.workers"
+    record = json.dumps(
+        dict(
+            version="1",
+            operation_version="1",
+            revision=2,
+            state="polling",
+            fingerprint="secret-fingerprint",
+            request_key="secret-identifier",
+            job_id="secret-handle",
+            deadline_ms=int(time.time() * 1000) + 600000,
+            polls=1,
+            progress=15,
+            next_poll_ms=int(time.time() * 1000) + 300000,
+        )
+    )
+    async with listeners(config) as (c, _, http):
+        caps = await c.get_capabilities()
+        assert caps.bridge_profiles and caps.webhook_wakes
+        db = SpooltailCheckpointStore(c, namespace="reports", token=tokens["reports"])
+        await c.publish(topic, {"task_id": task, "event_id": "new"})
+        lease = await c.claim(topic, group)
+        await db.checkpoint_and_defer(lease, key, None, record, delay_ms=300000)
+        await hint(http, secret, task, "vote-1", status=401, corrupt=True)
+        assert await c.claim(topic, group) is None
+        claim = asyncio.create_task(c.claim(topic, group, wait_ms=3000))
+        await asyncio.sleep(0.05)
+        assert not claim.done()
+        assert not (await hint(http, secret, task, "vote-1"))["duplicate"]
+        current = await claim
+        assert current and current.generation > lease.generation and current.deferrals == 1
+        await stale(c.settle(lease, SettlementAction.ACK))
+        accelerated = await db.read(key)
+        assert json.loads(accelerated)["next_poll_ms"] <= int(time.time() * 1000)
+        assert json.loads(accelerated)["revision"] == 3
+        await hint(http, secret, task, "vote-2")
+        assert await db.read(key) == accelerated
+        await db.checkpoint_and_defer(current, key, accelerated, record, delay_ms=300000)
+    async with listeners(config) as (c, _, http):
+        db = SpooltailCheckpointStore(c, namespace="reports", token=tokens["reports"])
+        assert (await hint(http, secret, task, "vote-2"))["duplicate"]
+        await hint(http, secret, task, "vote-3", status=429)
+        lease = await c.claim(topic, group)
+        assert lease.deferrals == 2
+        await c.publish(topic, {"task_id": "later", "event_id": "new"})
+        assert await c.claim(topic, group) is None
+        async with httpx.AsyncClient(base_url=http, trust_env=False) as network:
+            overview = (await network.get("/dashboard/api/overview")).json()["bridge"]
+            assert overview["services"][0]["claims"] == 3
+            assert overview["services"][0]["polling"] == 1 and overview["services"][0]["wakes"] == 2
+            assert overview["items"][0]["phase"] == "polling"
+            assert not any(word in str(overview) for word in ("secret-", "relayna:bridge:", secret))
+            data = (await network.get("/dashboard/api/tasks", params={"task_id": task})).json()
+            assert data["bridge"]["items"][0]["task_id"] == task
+        await db.checkpoint_and_complete(
+            lease,
+            key,
+            await db.read(key),
+            json.dumps({"version": "1", "state": "completed"}),
+            status_topic="reports.status",
+            event={"task_id": task, "event_id": "done", "status": "completed"},
+        )
+        assert (await c.claim(topic, group)).record.event["task_id"] == "later"
+        assert len(await c.history("reports.status", task)) == 1
+
+
 async def sdk_job(directory):
     """Run with the released Relayna SDK installed in addition to this client."""
     from relayna.bridge import CheckpointStore, JobBridge
@@ -299,7 +426,17 @@ async def sdk_job(directory):
         },
     }
     for first in [True, False]:
-        async with client(config) as (c, target):
+        if not first:
+            # Simulate the 0.4 coordinator offline, retaining the SDK's real
+            # checkpoint, provider handle, leases and journal from submission.
+            with closing(sqlite3.connect(directory / "data" / "index.sqlite")) as db:
+                db.executescript("""
+                    DROP TABLE bridge_claims;
+                    DROP TABLE bridge_wakes;
+                    DROP TABLE bridge_signals;
+                """)
+            secret = profiles(directory, config)
+        async with listeners(config) as (c, target, http):
             os.environ["SPOOLTAIL_TARGET"] = target
             store = SpooltailCheckpointStore(c, namespace="reports", token=tokens["reports"])
             assert isinstance(store, CheckpointStore)
@@ -314,12 +451,19 @@ async def sdk_job(directory):
                 submit=submit,
                 poll=poll,
                 idempotent_submit=True,
-                poll_interval_ms=25,
+                poll_interval_ms=300000,
                 checkpoints=store,
             )
             async with job.service, job:
                 if first:
                     await job.service.submit("r", {"month": "July"})
+                else:
+                    assert not await job.service.run_once(job.handle)
+                    async with httpx.AsyncClient(base_url=http, trust_env=False) as network:
+                        bridge = (await network.get("/dashboard/api/overview")).json()["bridge"]
+                        assert bridge["services"][0]["polling"] == 1
+                        assert "private-job" not in str(bridge)
+                    assert not (await hint(http, secret, "r", "provider-complete"))["duplicate"]
                 while len(calls) < (1 if first else 2):
                     if not await job.service.run_once(job.handle):
                         await asyncio.sleep(0.01)
@@ -468,9 +612,11 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--sdk"]:
         with tempfile.TemporaryDirectory() as temp:
             asyncio.run(asyncio.wait_for(sdk_job(Path(temp)), 30))
-        print("PASS: Relayna job recovery, uncertain effect and SSE resume without Redis")
+        print("PASS: Relayna job upgrade, signed early poll, uncertain effect and SSE resume without Redis")
     else:
         for mode in ["shared", "partitioned"]:
             with tempfile.TemporaryDirectory() as temp:
                 asyncio.run(asyncio.wait_for(exercise(Path(temp), mode), 30))
+            with tempfile.TemporaryDirectory() as temp:
+                asyncio.run(asyncio.wait_for(early_poll(Path(temp), mode), 30))
         print("PASS: TLS checkpoints, atomic transitions, fenced progress and cancellation races")
