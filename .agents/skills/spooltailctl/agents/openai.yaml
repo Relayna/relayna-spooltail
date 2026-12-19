@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spooltail CLI"
+  short_description: "Monitor queues and operate a Spooltail broker"
+  default_prompt: "Use $spooltailctl to check queue health and summarize outstanding work."

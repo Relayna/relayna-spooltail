@@ -631,7 +631,7 @@ impl Store {
             "INSERT INTO leases(topic,name,offset,generation,visible_at,state,wake_after)
              VALUES(?,?,?,?,?,'pending',?) ON CONFLICT(topic,name,offset) DO UPDATE
              SET generation=excluded.generation,visible_at=excluded.visible_at,state='pending',
-                 wake_after=excluded.wake_after
+                 wake_after=excluded.wake_after,deferred=0
              RETURNING deferrals",
             params![topic, group, offset, generation, until, wake_after],
             |row| row.get(0),
@@ -714,8 +714,8 @@ impl Store {
         let watch = action == "defer" && self.work.watches_controls(topic);
         let tx = self.db.transaction()?;
         let changed = tx.execute(
-            "UPDATE leases SET state=?,visible_at=?,generation=generation+?,deferrals=deferrals+?,
-                 wake_after=CASE WHEN ? THEN wake_after END
+            "UPDATE leases SET state=?1,visible_at=?2,generation=generation+?3,
+                 deferrals=deferrals+?4,deferred=?4,wake_after=CASE WHEN ?5 THEN wake_after END
              WHERE topic=? AND name=? AND offset=? AND generation=? AND visible_at>? AND state='pending'
                AND NOT EXISTS(SELECT 1 FROM appending WHERE work_offset=?)",
             params![target, now + delay_ms, target == "retry", action == "defer",
@@ -828,7 +828,7 @@ impl Store {
             return Ok(());
         }
         let changed = tx.execute(
-            "UPDATE leases SET state='retry',visible_at=0,deferrals=0
+            "UPDATE leases SET state='retry',visible_at=0,deferrals=0,deferred=0
              WHERE topic=? AND name=? AND offset=? AND generation=? AND state='dead'",
             params![topic, group, offset, generation],
         )?;

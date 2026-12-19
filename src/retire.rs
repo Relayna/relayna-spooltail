@@ -126,13 +126,14 @@ impl Store {
                 "audit-only topic {topic} requires a retention policy"
             );
             let has_work = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM leases WHERE topic=?)",
+                "SELECT EXISTS(SELECT 1 FROM leases WHERE topic=?1)
+                     OR EXISTS(SELECT 1 FROM registered_queues WHERE topic=?1)",
                 [topic],
                 |r| r.get::<_, bool>(0),
             )?;
             ensure!(
                 !has_work,
-                "audit-only topic {topic} already has work leases"
+                "audit-only topic {topic} already has work leases or registered queues"
             );
             tx.execute("INSERT OR IGNORE INTO audit_only_topics VALUES(?)", [topic])?;
         }

@@ -479,6 +479,26 @@ struct WorkStatsQuery {
     owner_service: Option<String>,
 }
 
+async fn register_queue(State(b): State<Broker>, Path((topic, group)): Parts) -> Reply {
+    Ok(Json(
+        b.run(move |s| {
+            let created = s.register_queue(&topic, &group)?;
+            Ok(json!({"topic":topic, "group":group, "created":created}))
+        })
+        .await?,
+    ))
+}
+
+async fn unregister_queue(State(b): State<Broker>, Path((topic, group)): Parts) -> Reply {
+    Ok(Json(
+        b.run(move |s| {
+            let removed = s.unregister_queue(&topic, &group)?;
+            Ok(json!({"topic":topic, "group":group, "removed":removed}))
+        })
+        .await?,
+    ))
+}
+
 async fn work_stats(
     State(b): State<Broker>,
     Path((topic, group)): Parts,
@@ -887,6 +907,11 @@ async fn main() -> Result<()> {
         tokio::spawn(packing::run(broker.clone(), min_age));
     }
     let app = Router::new()
+        .route("/queues", get(operations::queues))
+        .route(
+            "/topics/{topic}/work/{group}",
+            put(register_queue).delete(unregister_queue),
+        )
         .route("/topics/{topic}/records", post(append))
         .route("/topics/{topic}/tasks/{task}/latest", get(latest))
         .route("/topics/{topic}/tasks/{task}/history", get(history))

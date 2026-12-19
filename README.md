@@ -2,15 +2,19 @@
 
 Spooltail is a single-node Rust broker for durable work queues and replayable topics. Workers share jobs through leases. A status reader can follow one task after a disconnect, while an audit consumer processes every retained status at its own pace.
 
-[Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
+[Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-**Source version 0.1.0** adds [deferred claims and control messages](docs/workers.md#wait-for-user-input). [Back up the volume](docs/deployment.md#upgrade-to-010) before the first start. The broker migrates the lease table on open.
+**Source version 0.2.0** adds a redesigned [operator dashboard](docs/dashboard.md) and the [spooltailctl CLI](docs/cli.md). [Back up the volume](docs/deployment.md#upgrade-to-020) before upgrading. The broker migrates the lease table on first start.
 
-**[Release 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.1.3. The broker remains a prototype. It has one writer per data directory, no built-in authentication, no broker replication and no automatic failover. Keep both listeners private.
+**[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. The broker remains a prototype. It has one writer per data directory, no built-in authentication, no broker replication and no automatic failover. Keep both listeners private.
+
+[![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
+
+*Local demo with synthetic work. Each tube shows a queue’s share of outstanding deliveries. Storage utilization shows how much space the broker has left. Select **View tasks** to [inspect deferred work](docs/dashboard.md#find-tasks-waiting-for-input).*
 
 ## Run one task locally
 
-Use two terminals at the repository root on a Unix host with Rust 1.95, a C toolchain and Python 3.11+. This HTTP example uses the Python standard library. It needs no external database, credentials or Relayna services.
+Use two terminals at the repository root on a Unix host with Rust 1.95 and a C toolchain. This example uses the native CLI from this checkout. It needs no external database, credentials or Relayna services.
 
 **Terminal 1** builds the broker and starts it on loopback with disposable storage. Use a clean shell without existing `SPOOLTAIL_*` settings.
 
@@ -24,13 +28,29 @@ SPOOLTAIL_DATA="${demo_data:?}" SPOOLTAIL_LISTEN=127.0.0.1:22473 \
 
 Wait for `Listening 127.0.0.1:22473`. If the bind fails, stop and choose an unused port in both terminals. Never send this example to an unknown listener.
 
-**Terminal 2** runs the [example worker](examples/worker.py).
+**Terminal 2** builds the [CLI](docs/cli.md), registers a queue and submits a job. The PATH change applies only to this shell.
 
 ```sh
-python3 examples/worker.py http://127.0.0.1:22473
+cargo build --release --locked --manifest-path cli/Cargo.toml
+export PATH="$PWD/cli/target/release:$PATH"
+export SPOOLTAIL_BROKER=http://127.0.0.1:22473
+spooltailctl doctor
+spooltailctl queue create jobs workers
+spooltailctl publish jobs --task-id T7 --event-id queued --message 'Resize image'
+spooltailctl monitor --once
+spooltailctl --json work claim jobs workers --lease-ms 60000
 ```
 
-Look for a claim with a generated task ID, a completion offset, then `event: ready` and one `event: status` with `id: done`. The worker published a running status, acknowledged its lease and published the result atomically, then resumed over SSE after `started`. Open [Task explorer](http://127.0.0.1:22473/dashboard/#tasks) to find the ID. Stop the broker with Ctrl+C in terminal 1. Keep the directory for a restart or remove only that temporary directory after the writer exits.
+On a fresh directory the claim has offset 1 and generation 1. Verify these values before completing the example job within the lease.
+
+```sh
+spooltailctl work complete jobs workers --offset 1 --generation 1 --status-topic status \
+  '{"task_id":"T7","event_id":"done","status":"completed"}'
+spooltailctl task inspect T7
+spooltailctl --json queue show jobs workers
+```
+
+Look for the completed event and a queue depth of zero. Open [Task explorer](http://127.0.0.1:22473/dashboard/#tasks) to inspect T7. Stop the broker with Ctrl+C in terminal 1. Keep the directory for a restart or remove only that temporary directory after the writer exits. The [Python worker example](examples/worker.py) also demonstrates SSE replay.
 
 ## What survives a restart?
 
@@ -42,16 +62,13 @@ Look for a claim with a generated task ID, a completion offset, then `event: rea
 | Stream consumer | A numeric checkpoint per topic and group, optionally per partition | Commit a consecutive prefix after applying its effects. Uncommitted records can repeat. |
 | Task view | The client saves an event ID for one topic and task | Replay strictly after that ID. Resolve a history gap before advancing. |
 
-The [illustrated walkthrough](docs/quickstart.md) uses the released gRPC wheel, stops and restarts the broker, and checks the same result over HTTP and SSE. For recovery, keep the entire offline directory. The journal alone cannot restore all SQLite lease and checkpoint state.
-
-[![Spooltail Task explorer showing the completed and running statuses for T7 and its settled worker lease.](docs/assets/0.0.9/tasks.png)](docs/quickstart.md#inspect-the-task)
-
-*Spooltail 0.0.9, local gRPC walkthrough at `4abd9ac`. The fixed task T7 makes the lease and status offsets easy to compare. The HTTP example above generates a new ID each time.*
+The [illustrated walkthrough](docs/quickstart.md) uses the Python client from this checkout, stops and restarts the broker, and checks the same result over HTTP and SSE. For recovery, keep the entire offline directory. The journal alone cannot restore all SQLite lease and checkpoint state.
 
 ## Find the right guide
 
 - **Build a client** with [gRPC, SSE or WebSocket](docs/clients.md), [the Protobuf contract](proto/spooltail/v1/spooltail.proto) and [the worker lifecycle](docs/workers.md).
-- **Operate the broker** with [queue inspection](docs/dashboard.md), [partition placement](docs/partitions.md), [retention and disk limits](docs/storage.md), [Docker and Helm](docs/deployment.md) or [AKS recovery](docs/aks-recovery.md).
+- **Monitor queues** in a [terminal](docs/dashboard.md#monitor-queues-in-a-terminal) with `spooltailctl monitor --queue jobs workers` or use the [Svelte dashboard](docs/dashboard.md).
+- **Operate the broker** with [partition placement](docs/partitions.md), [retention and disk limits](docs/storage.md), [Docker and Helm](docs/deployment.md) or [AKS recovery](docs/aks-recovery.md).
 - **Evaluate the prototype** with [storage design](docs/design.md), [acceptance criteria](docs/expectations.md), [benchmarks](benchmarks/README.md) and the [changelog](CHANGELOG.md).
 - **Integrate with Relayna** through the [SDK task service](https://github.com/Relayna/relayna-sdk), [Gateway](https://github.com/Relayna/relayna-gateway) and [Studio](https://github.com/Relayna/relayna-studio). The [Relayna map](https://github.com/Relayna/relayna) covers the complete stack.
 

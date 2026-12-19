@@ -262,11 +262,11 @@ fn work_rows(partition: Option<u32>, stats: bool) -> String {
     let deadline = if stats { "" } else { "AND l.visible_at<=?3" };
     format!(
         "fresh AS (
-             SELECT r.offset,r.task,r.work_partition,0 AS generation,NULL AS state,NULL AS visible_at
+             SELECT r.offset,r.task,r.work_partition,0 AS generation,NULL AS state,NULL AS visible_at,0 AS deferred
              FROM records r WHERE r.topic=?1 AND r.offset>?4 AND {filter}
              AND NOT EXISTS(SELECT 1 FROM leases l WHERE l.topic=?1 AND l.name=?2 AND l.offset=r.offset)
          ), timed AS (
-             SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at
+             SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at,l.deferred
              FROM leases l INDEXED BY claim_lease_deadlines CROSS JOIN records r ON r.offset=l.offset
              WHERE l.topic=?1 AND l.name=?2 AND r.topic=?1 AND {filter}
                AND l.state IN ('retry','pending') {deadline}
@@ -423,6 +423,7 @@ pub(crate) struct WorkStats {
     pub ready: u64,
     pub leased: u64,
     pub delayed: u64,
+    pub waiting_input: u64,
     pub dead_lettered: u64,
     pub expired_leases: u64,
     pub oldest_ready_age_ms: Option<u64>,
@@ -432,6 +433,31 @@ pub(crate) struct WorkStats {
 }
 
 impl Store {
+    // Registration is discovery metadata only. In particular it must never
+    // create a lease, skip a retained record, or advance a stream checkpoint.
+    pub(crate) fn register_queue(&mut self, topic: &str, group: &str) -> Result<bool> {
+        self.ensure_writable()?;
+        identifier(topic)?;
+        identifier(group)?;
+        if self.audit_only.contains(topic) {
+            return Err(Problem::Invalid("audit-only topics have no work queues".into()).into());
+        }
+        Ok(self.db.execute(
+            "INSERT INTO registered_queues(topic,name) VALUES(?,?) ON CONFLICT DO NOTHING",
+            params![topic, group],
+        )? == 1)
+    }
+
+    pub(crate) fn unregister_queue(&mut self, topic: &str, group: &str) -> Result<bool> {
+        self.ensure_writable()?;
+        identifier(topic)?;
+        identifier(group)?;
+        Ok(self.db.execute(
+            "DELETE FROM registered_queues WHERE topic=? AND name=?",
+            params![topic, group],
+        )? == 1)
+    }
+
     pub(crate) fn admit_service_publish(
         &self,
         task: &str,
@@ -490,7 +516,7 @@ impl Store {
             "WITH {rows}, remaining AS (
                  SELECT * FROM fresh
                  UNION ALL SELECT * FROM timed
-                 UNION ALL SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at
+                 UNION ALL SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at,l.deferred
                  FROM leases l INDEXED BY dead_leases CROSS JOIN records r ON r.offset=l.offset
                  WHERE l.topic=?1 AND l.name=?2 AND r.topic=?1 AND {filter} AND l.state='dead'
              )
@@ -499,17 +525,20 @@ impl Store {
                     COUNT(*) FILTER (WHERE r.state='retry' AND r.visible_at>?3),
                     COUNT(*) FILTER (WHERE r.state='dead'),
                     COUNT(*) FILTER (WHERE r.state='pending' AND r.visible_at<=?3),
-                    MIN(r.offset) FILTER (WHERE r.state IS NULL OR (r.state<>'dead' AND r.visible_at<=?3))
+                    MIN(r.offset) FILTER (WHERE r.state IS NULL OR (r.state<>'dead' AND r.visible_at<=?3)),
+                    COUNT(*) FILTER (WHERE r.state='retry' AND r.visible_at>?3 AND r.deferred=1
+                        AND r.offset>=COALESCE((SELECT first_offset FROM floors WHERE topic=?1),1))
              FROM remaining r LEFT JOIN task_routes route ON route.task=r.task
              WHERE (?6 IS NULL OR route.owner_service=?6)"
         );
-        let (ready, leased, delayed, dead_lettered, expired_leases, oldest): (
+        let (ready, leased, delayed, dead_lettered, expired_leases, oldest, waiting_input): (
             _,
             _,
             _,
             _,
             _,
             Option<i64>,
+            _,
         ) = self.db.prepare_cached(&query)?.query_row(
             params![topic, group, timestamp, through, partition, owner],
             |r| {
@@ -520,6 +549,7 @@ impl Store {
                     r.get::<_, i64>(3)? as u64,
                     r.get::<_, i64>(4)? as u64,
                     r.get(5)?,
+                    r.get::<_, i64>(6)? as u64,
                 ))
             },
         )?;
@@ -533,6 +563,7 @@ impl Store {
             ready,
             leased,
             delayed,
+            waiting_input,
             dead_lettered,
             expired_leases,
             oldest_ready_age_ms,
@@ -582,6 +613,27 @@ mod tests {
             journal.write_all(&body)?;
         }
         journal.flush()?;
+        Ok(())
+    }
+
+    #[test]
+    fn queue_registration_survives_restart_and_excludes_audit_only_topics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        store.db.execute(
+            "INSERT INTO retention_policies VALUES ('jobs',1000,2000,0,0)",
+            [],
+        )?;
+        assert!(store.register_queue("jobs", "g")?);
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert!(!store.register_queue("jobs", "g")?);
+        let topics = std::collections::BTreeSet::from([String::from("jobs")]);
+        assert!(store.enable_retirement(topics.clone()).is_err());
+        assert!(store.unregister_queue("jobs", "g")?);
+        assert!(!store.unregister_queue("jobs", "g")?);
+        store.enable_retirement(topics)?;
+        assert!(store.register_queue("jobs", "g").is_err());
         Ok(())
     }
 
