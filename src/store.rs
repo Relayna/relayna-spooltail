@@ -67,6 +67,10 @@ pub(crate) struct Frame {
     pub(crate) event: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) completion: Option<WorkLease>,
+    // Pin the active work offset until this append becomes visible. Progress
+    // never settles work, including when the journal is replayed.
+    #[serde(skip)]
+    pub(crate) progress: Option<WorkLease>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finalization_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,6 +99,7 @@ impl Frame {
             topic,
             event,
             completion,
+            progress: None,
             finalization_id: None,
             offset: None,
             accepted_at_ms: None,
@@ -252,6 +257,10 @@ CREATE TABLE IF NOT EXISTS records (
 CREATE INDEX IF NOT EXISTS by_task ON records(topic,task,offset);
 CREATE INDEX IF NOT EXISTS by_topic ON records(topic,offset);
 CREATE TABLE IF NOT EXISTS floors(topic TEXT PRIMARY KEY, first_offset INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bridge_checkpoints (
+    namespace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY(namespace,key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cursors(topic TEXT, name TEXT, offset INTEGER NOT NULL, PRIMARY KEY(topic,name));
 CREATE TABLE IF NOT EXISTS managed_stream_groups (
     topic TEXT NOT NULL, name TEXT NOT NULL,
@@ -348,7 +357,7 @@ fn migrate(db: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS partition_cursors (
             topic TEXT NOT NULL, name TEXT NOT NULL, partition INTEGER NOT NULL, offset INTEGER NOT NULL,
             PRIMARY KEY(topic,name,partition));
-         CREATE TEMP TABLE appending (task TEXT PRIMARY KEY, partition INTEGER NOT NULL, work_offset INTEGER UNIQUE, reserved_bytes INTEGER NOT NULL);
+         CREATE TEMP TABLE appending (task TEXT PRIMARY KEY, partition INTEGER NOT NULL, work_offset INTEGER UNIQUE, reserved_bytes INTEGER NOT NULL, progress INTEGER NOT NULL);
          CREATE TEMP TABLE work_prefix (
             topic TEXT NOT NULL, name TEXT NOT NULL, scope INTEGER NOT NULL, through_offset INTEGER NOT NULL,
             PRIMARY KEY(topic,name,scope)
@@ -903,6 +912,9 @@ impl Store {
     pub fn prepare_append(&mut self, frame: &mut Frame, partition: u32) -> Result<Prepared> {
         self.ensure_writable()?;
         let task = frame.key()?.0.to_owned();
+        if let Some(lease) = &frame.progress {
+            lease.validate_completion(&self.db, &task)?;
+        }
         let existing = self.existing_event(frame)?;
         self.check_feedback_write(&task, frame, existing.is_some())?;
         if let Some(offset) = existing {
@@ -937,14 +949,24 @@ impl Store {
         if body.len() > MAX_FRAME + offset_bytes + time_bytes {
             return Err(Problem::Invalid("frame exceeds 1 MiB".into()).into());
         }
-        let work_offset = frame.completion.as_ref().map(|lease| lease.offset);
+        let work_offset = frame
+            .completion
+            .as_ref()
+            .or(frame.progress.as_ref())
+            .map(|lease| lease.offset);
         if let Some(lease) = &frame.completion {
             lease.validate_completion(&self.db, &task)?;
         }
-        let reserved = self.admit_disk_write(body.len() as u64 + 8, work_offset.is_some())?;
+        let reserved = self.admit_disk_write(body.len() as u64 + 8, frame.completion.is_some())?;
         self.db.execute(
-            "INSERT INTO appending VALUES(?,?,?,?)",
-            params![task, partition, work_offset, i64::try_from(reserved)?],
+            "INSERT INTO appending VALUES(?,?,?,?,?)",
+            params![
+                task,
+                partition,
+                work_offset,
+                i64::try_from(reserved)?,
+                frame.progress.is_some()
+            ],
         )?;
         if let Some(split) = &mut self.split {
             split.reserve_next();
@@ -1016,11 +1038,11 @@ impl Store {
             if let Some(topic) = wake_topic {
                 self.claim_waiters.wake(&topic);
             }
-            // An in-flight completion fences the work offset in every group.
+            // An in-flight completion or progress update fences the work offset in every group.
             // A different group may have started waiting behind that fence.
             // If both topics match, two offsets just became eligible for
             // that group. Grant a separate notification for each.
-            if let Some(lease) = &frame.completion {
+            if let Some(lease) = frame.completion.as_ref().or(frame.progress.as_ref()) {
                 self.claim_waiters.appended(&lease.topic, partition);
             }
         }

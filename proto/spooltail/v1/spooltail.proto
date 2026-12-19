@@ -3,6 +3,10 @@ package spooltail.v1;
 
 service Spooltail {
   rpc Ping(Empty) returns (Empty);
+  rpc GetCapabilities(Empty) returns (Capabilities);
+  rpc ReadCheckpoint(CheckpointKey) returns (CheckpointValue);
+  rpc CompareAndSetCheckpoint(CheckpointUpdate) returns (CheckpointResult);
+  rpc PublishProgress(ProgressRequest) returns (Offset);
   rpc Latest(Task) returns (Record);
   rpc History(Task) returns (Page);
   rpc AuditHistory(AuditHistoryRequest) returns (AuditHistoryPage);
@@ -37,6 +41,36 @@ service Spooltail {
 }
 
 message Empty {}
+message Capabilities {
+  string version = 1;
+  bool counted_deferral = 2;
+  bool deferred_wakes = 3;
+  bool private_checkpoints = 4;
+  bool fenced_progress = 5;
+}
+// Private state is independent of stream group offsets and task history.
+message CheckpointKey {
+  string namespace = 1;
+  string key = 2;
+}
+message CheckpointValue {
+  // Absent for an unknown key. The empty string is a stored value.
+  optional string value = 1;
+}
+message CheckpointUpdate {
+  CheckpointKey key = 1;
+  // Omit to create only if absent. Otherwise match the exact UTF-8 bytes.
+  optional string expected = 2;
+  string value = 3;
+}
+message CheckpointResult { bool applied = 1; }
+message ProgressRequest {
+  string topic = 1;
+  string group = 2;
+  int64 offset = 3;
+  int64 generation = 4;
+  Publish status = 5;
+}
 message Task {
   string topic = 1;
   string task_id = 2;

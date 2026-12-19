@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Install Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --component llvm-tools-preview --no-self-update
@@ -136,10 +137,21 @@ jobs:
           uv run --project python --locked --no-editable --with coverage==7.18.0 bash -e <<'SH'
           coverage run --branch --source=relayna_spooltail --omit='*/_wire/*' tests/python_sdk_acceptance.py
           coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/replay_sdk_acceptance.py
+          coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/bridge_acceptance.py
           coverage xml -o coverage/python.xml
           printf '\n## Python SDK coverage\n\n' >> "$GITHUB_STEP_SUMMARY"
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
           SH
+
+      - name: Verify Relayna SDK 1.19.0 Bridge recovery without a Redis server
+        run: |
+          uv run --no-project --python 3.13 --with ./python --with "relayna[spooltail] @ git+https://github.com/Relayna/relayna-sdk.git@fe7d3b876ac7546eb392661de1efe6c91207b8c6" python tests/bridge_acceptance.py --sdk
+
+      - name: Require more than 95% coverage on changed broker and SDK lines
+        if: github.event_name == 'pull_request'
+        run: |
+          set -o pipefail
+          python3 tools/patch_coverage.py HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

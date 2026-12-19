@@ -1,6 +1,12 @@
 # Docker and Helm
 
-Use the repository root for build and chart commands. The broker has no built-in authentication. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
+Use the repository root for build and chart commands. Only the private checkpoint RPCs authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
+
+## Upgrade to 0.3.0
+
+Stop the broker and back up the entire volume offline. Keep the old binary, credentials and configuration. Start one 0.3.0 broker on the volume. The broker adds a table for private Bridge state without rewriting existing events. Upgrade the Python client before using the new RPCs. Before rolling back, drain new work and reconcile any outstanding external effects. An older backup lacks newer checkpoints.
+
+Chart 0.4.0 selects broker 0.3.0. Use a local build until that image is available. To enable [private checkpoints](clients.md#private-bridge-checkpoints), set `bridgeSecretName` to an existing Kubernetes Secret containing `tls.crt`, `tls.key` and `checkpoints.json`. The chart mounts just those files read-only and enables gRPC TLS. Configure TLS on all gRPC clients before resuming traffic. Leave the setting empty to preserve the plaintext default. HTTP and WebSocket access still require a private listener or gateway.
 
 ## Upgrade to 0.2.0
 

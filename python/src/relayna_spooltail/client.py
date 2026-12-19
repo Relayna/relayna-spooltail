@@ -246,6 +246,15 @@ def _translate_conflict(stale_detail: str | None = None, *, cursor: str | None =
         raise ConflictError(detail) from error
 
 
+@dataclass(frozen=True, slots=True)
+class BrokerCapabilities:
+    version: str
+    counted_deferral: bool
+    deferred_wakes: bool
+    private_checkpoints: bool
+    fenced_progress: bool
+
+
 class SpooltailClient:
     """A reusable gRPC client. Create and use it on the same asyncio loop."""
 
@@ -278,6 +287,7 @@ class SpooltailClient:
             )
         else:
             self._channel = grpc.aio.insecure_channel(target, options=options)
+        self._tls = tls
         self._stub = SpooltailStub(self._channel)
         self._timeout = timeout
         self._legacy_replay = False
@@ -300,6 +310,32 @@ class SpooltailClient:
     async def ping(self) -> None:
         """Check that the broker can serve requests."""
         await self._stub.Ping(wire.Empty(), timeout=self._timeout)
+
+    async def get_capabilities(self) -> BrokerCapabilities:
+        """Discover broker features. Older servers return gRPC UNIMPLEMENTED."""
+        reply = await self._stub.GetCapabilities(wire.Empty(), timeout=self._timeout)
+        return BrokerCapabilities(
+            reply.version,
+            reply.counted_deferral,
+            reply.deferred_wakes,
+            reply.private_checkpoints,
+            reply.fenced_progress,
+        )
+
+    async def publish_progress(
+        self, lease: Lease, status_topic: str, event: Mapping[str, Any]
+    ) -> int:
+        """Append a nonterminal status only while this lease owns its task."""
+        request = wire.ProgressRequest(
+            topic=lease.topic,
+            group=lease.group,
+            offset=lease.record.offset,
+            generation=lease.generation,
+            status=_publish(status_topic, event),
+        )
+        with _translate_conflict():
+            response = await self._stub.PublishProgress(request, timeout=self._timeout)
+        return response.offset
 
     async def publish(
         self, topic: str, event: Mapping[str, Any], *, owner_service: str | None = None
@@ -728,3 +764,37 @@ class SpooltailClient:
             response.retired_segments,
             response.packing_space_pauses,
         )
+
+
+class SpooltailCheckpointStore:
+    """Relayna Bridge CheckpointStore backed by a caller-owned TLS client."""
+
+    def __init__(self, client: SpooltailClient, *, namespace: str, token: str) -> None:
+        if not client._tls:
+            raise ValueError("Private checkpoints require TLS")
+        if not 32 <= len(token) <= 256 or not all("!" <= c <= "~" for c in token):
+            raise ValueError("Invalid checkpoint token")
+        self._client = client
+        self._namespace = namespace
+        self._metadata = (("authorization", f"Bearer {token}"),)
+
+    def _key(self, key: str) -> wire.CheckpointKey:
+        return wire.CheckpointKey(namespace=self._namespace, key=key)
+
+    async def read(self, key: str) -> str | None:
+        """Return the exact string, or None if the key has never been created."""
+        response = await self._client._stub.ReadCheckpoint(
+            self._key(key), metadata=self._metadata, timeout=self._client._timeout
+        )
+        return response.value if response.HasField("value") else None
+
+    async def compare_and_set(self, key: str, expected: str | None, value: str) -> bool:
+        """Create if absent when expected is None, otherwise replace an exact match."""
+        if not isinstance(value, str):
+            raise TypeError("Checkpoint value must be a string")
+        response = await self._client._stub.CompareAndSetCheckpoint(
+            wire.CheckpointUpdate(key=self._key(key), expected=expected, value=value),
+            metadata=self._metadata,
+            timeout=self._client._timeout,
+        )
+        return response.applied

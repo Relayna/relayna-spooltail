@@ -2,6 +2,8 @@
 
 This async gRPC client supports Python 3.11 and later.
 
+The 0.3.0 client adds `SpooltailCheckpointStore` for Relayna Bridge, `get_capabilities()` for discovery and `publish_progress(lease, status_topic, event)` for lease-checked updates. Follow the [TLS and checkpoint setup](../docs/clients.md#private-bridge-checkpoints) with the matching broker.
+
 ## Install from GitHub Releases
 
 Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the portable wheel and a separate optional native decoder source archive. For a complete loopback example with a temporary environment, see [Complete and replay a task](../docs/quickstart.md). Run these commands in an empty directory with an active virtual environment, uv and GitHub CLI.

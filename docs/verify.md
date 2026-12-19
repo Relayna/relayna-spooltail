@@ -45,6 +45,19 @@ uv run --project python --locked --no-editable python tests/python_sdk_acceptanc
 
 Regenerating the Python gRPC bindings should leave `git status` empty for the `_wire` directory. The acceptance drivers create temporary data directories and start real broker processes on loopback. The gRPC and Python SDK drivers use OpenSSL to create a test identity. The SDK driver checks task completion, replay gaps, and SSE resume after restart. Use `--events 1000` for a quick HTTP acceptance run.
 
+## Bridge and coverage
+
+Build the normal release broker. Test both index modes and run the SDK integration in an isolated environment. The second command uses the exact SDK 1.19.0 release commit.
+
+```sh
+uv run --project python --locked --no-editable python tests/bridge_acceptance.py
+uv run --no-project --python 3.13 --with ./python --with "relayna[spooltail] @ git+https://github.com/Relayna/relayna-sdk.git@fe7d3b876ac7546eb392661de1efe6c91207b8c6" python tests/bridge_acceptance.py --sdk
+```
+
+The first test starts disposable TLS brokers, races conditional writes, checks access boundaries, kills the processes and verifies progress fencing and recovery. The SDK test restarts an external job, checks an ambiguous effect and reconnects a numbered SSE stream using loopback servers.
+
+PR checks require more than 95% line coverage independently on changed broker and Python client code. Use the CI Rust LCOV and installed Python XML reports with `python3 tools/patch_coverage.py BASE --reports coverage`, where `BASE` is the PR base commit. Stage new source files before measuring. The check excludes Rust test modules in `tests.rs` and generated Python wire files. CI also reports whole-suite coverage separately.
+
 ## Deferred work at scale
 
 Run the full acceptance workload with a normal release binary or an already built local Docker image containing that binary. The image must use the repository Dockerfile's entry point, writable data directory and port 7474. Use the checkout that produced the image. The driver enables [control-triggered wakes](workers.md#wake-on-feedback-or-cancellation) and the dashboard on its own disposable broker. It never connects to a supplied broker address. CI uses a 32-task smoke test.
