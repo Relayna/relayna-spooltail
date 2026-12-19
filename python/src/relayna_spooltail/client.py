@@ -253,6 +253,8 @@ class BrokerCapabilities:
     deferred_wakes: bool
     private_checkpoints: bool
     fenced_progress: bool
+    atomic_checkpoints: bool = False
+    effect_reservations: bool = False
 
 
 class SpooltailClient:
@@ -320,6 +322,8 @@ class SpooltailClient:
             reply.deferred_wakes,
             reply.private_checkpoints,
             reply.fenced_progress,
+            reply.atomic_checkpoints,
+            reply.effect_reservations,
         )
 
     async def publish_progress(
@@ -790,11 +794,91 @@ class SpooltailCheckpointStore:
 
     async def compare_and_set(self, key: str, expected: str | None, value: str) -> bool:
         """Create if absent when expected is None, otherwise replace an exact match."""
-        if not isinstance(value, str):
-            raise TypeError("Checkpoint value must be a string")
         response = await self._client._stub.CompareAndSetCheckpoint(
-            wire.CheckpointUpdate(key=self._key(key), expected=expected, value=value),
+            self._update(key, expected, value),
             metadata=self._metadata,
             timeout=self._client._timeout,
         )
         return response.applied
+
+    def _update(self, key: str, expected: str | None, value: str) -> wire.CheckpointUpdate:
+        if not isinstance(value, str):
+            raise TypeError("Checkpoint value must be a string")
+        return wire.CheckpointUpdate(key=self._key(key), expected=expected, value=value)
+
+    def _transition(
+        self, lease: Lease, key: str, expected: str | None, value: str
+    ) -> wire.BridgeTransition:
+        return wire.BridgeTransition(
+            topic=lease.topic,
+            group=lease.group,
+            offset=lease.record.offset,
+            generation=lease.generation,
+            task_id=lease.record.event["task_id"],
+            update=self._update(key, expected, value),
+        )
+
+    async def checkpoint_and_defer(
+        self, lease: Lease, key: str, expected: str | None, value: str, *, delay_ms: int
+    ) -> None:
+        """Conditionally save state and defer this lease once, even after a lost reply."""
+        request = wire.BridgeDeferral(
+            transition=self._transition(lease, key, expected, value), delay_ms=delay_ms
+        )
+        with _translate_conflict():
+            await self._client._stub.CheckpointAndDefer(
+                request, metadata=self._metadata, timeout=self._client._timeout
+            )
+
+    async def checkpoint_and_publish(
+        self,
+        lease: Lease,
+        key: str,
+        expected: str | None,
+        value: str,
+        *,
+        status_topic: str,
+        event: Mapping[str, Any],
+    ) -> int:
+        """Conditionally save state with nonterminal progress. Keep the lease active."""
+        request = wire.BridgeEvent(
+            transition=self._transition(lease, key, expected, value),
+            status=_publish(status_topic, event),
+        )
+        with _translate_conflict():
+            reply = await self._client._stub.CheckpointAndPublish(
+                request, metadata=self._metadata, timeout=self._client._timeout
+            )
+        return reply.offset
+
+    async def checkpoint_and_complete(
+        self,
+        lease: Lease,
+        key: str,
+        expected: str | None,
+        value: str,
+        *,
+        status_topic: str,
+        event: Mapping[str, Any],
+        finalization_id: str | None = None,
+    ) -> int:
+        """Conditionally save state, publish a terminal status and settle the lease."""
+        request = wire.BridgeEvent(
+            transition=self._transition(lease, key, expected, value),
+            status=_publish(status_topic, event),
+            finalization_id=finalization_id,
+        )
+        with _translate_conflict():
+            reply = await self._client._stub.CheckpointAndComplete(
+                request, metadata=self._metadata, timeout=self._client._timeout
+            )
+        return reply.offset
+
+    async def reserve_effect(self, lease: Lease, key: str, expected: str, value: str) -> None:
+        """Reserve a v1 effect once. A lost response requires provider reconciliation."""
+        with _translate_conflict():
+            await self._client._stub.ReserveEffect(
+                self._transition(lease, key, expected, value),
+                metadata=self._metadata,
+                timeout=self._client._timeout,
+            )

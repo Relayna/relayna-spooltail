@@ -2,6 +2,12 @@
 
 Use the repository root for build and chart commands. Only the private checkpoint RPCs authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
 
+## Upgrade to 0.4.0
+
+Stop the broker and back up the whole offline volume, including the coordinator and all partition indexes. Chart 0.5.0 selects broker 0.4.0. Use a local build until it is published. Keep the [checkpoint credentials and TLS settings](#upgrade-to-030) from 0.3.0. Start a single 0.4.0 broker to add the private transition tables and finish recovery before connecting workers.
+
+Upgrade native workers to the matching client and check [capabilities](clients.md#atomic-bridge-transitions). After a crash, reopen with 0.4.0 or a compatible newer version. Older versions ignore pending transitions and effect reservations. To roll back, stop traffic, reconcile outstanding effects and restore the pre-upgrade backup with its original binary. Account for all writes since the backup before resuming dispatch.
+
 ## Upgrade to 0.3.0
 
 Stop the broker and back up the entire volume offline. Keep the old binary, credentials and configuration. Start one 0.3.0 broker on the volume. The broker adds a table for private Bridge state without rewriting existing events. Upgrade the Python client before using the new RPCs. Before rolling back, drain new work and reconcile any outstanding external effects. An older backup lacks newer checkpoints.

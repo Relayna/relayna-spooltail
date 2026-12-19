@@ -71,6 +71,9 @@ pub(crate) struct Frame {
     // never settles work, including when the journal is replayed.
     #[serde(skip)]
     pub(crate) progress: Option<WorkLease>,
+    // Private data is staged in the coordinator, never in journal bytes.
+    #[serde(skip)]
+    pub(crate) checkpoint: Option<crate::bridge::Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finalization_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,7 @@ impl Frame {
             event,
             completion,
             progress: None,
+            checkpoint: None,
             finalization_id: None,
             offset: None,
             accepted_at_ms: None,
@@ -442,6 +446,7 @@ impl Store {
         let mut db = Connection::open(dir.join("index.sqlite"))?;
         db.execute_batch(SCHEMA)?;
         crate::feedback::init(&db)?;
+        crate::bridge::init(&db)?;
         let enabled = partition_index::enabled(&db)?;
         let want_split = match requested {
             None => enabled,
@@ -494,6 +499,7 @@ impl Store {
         } else {
             None
         };
+        crate::bridge::recover(&mut db)?;
         packing::recover(dir, &partitions, &packed)?;
         let single_journal_index = if !want_split && partitions.as_slice() == [0] {
             let index = Connection::open(dir.join("index.sqlite"))?;
@@ -912,10 +918,12 @@ impl Store {
     pub fn prepare_append(&mut self, frame: &mut Frame, partition: u32) -> Result<Prepared> {
         self.ensure_writable()?;
         let task = frame.key()?.0.to_owned();
-        if let Some(lease) = &frame.progress {
+        let existing = self.existing_event(frame)?;
+        if let (Some(change), Some(offset)) = (&frame.checkpoint, existing) {
+            change.verify_receipt(&self.db, frame, offset)?;
+        } else if let Some(lease) = &frame.progress {
             lease.validate_completion(&self.db, &task)?;
         }
-        let existing = self.existing_event(frame)?;
         self.check_feedback_write(&task, frame, existing.is_some())?;
         if let Some(offset) = existing {
             if let Some(position) = self.retired_duplicate(offset, frame)? {
@@ -935,6 +943,9 @@ impl Store {
                 .into());
             }
             return Ok(Prepared::Duplicate(Position { partition, offset }));
+        }
+        if let Some(service) = frame.topic.strip_suffix(".cancel") {
+            self.check_effect_unreserved(&format!("{service}.tasks"), &task)?;
         }
         let next = self.split.as_ref().map(SplitIndex::reserve).transpose()?;
         frame.offset = next;
@@ -957,7 +968,14 @@ impl Store {
         if let Some(lease) = &frame.completion {
             lease.validate_completion(&self.db, &task)?;
         }
-        let reserved = self.admit_disk_write(body.len() as u64 + 8, frame.completion.is_some())?;
+        let private = frame.checkpoint.as_ref().map_or(0, |change| change.bytes());
+        let reserved =
+            self.admit_disk_write(body.len() as u64 + 8 + private, frame.completion.is_some())?;
+        let stage = frame
+            .checkpoint
+            .as_ref()
+            .map(|_| self.db.unchecked_transaction())
+            .transpose()?;
         self.db.execute(
             "INSERT INTO appending VALUES(?,?,?,?,?)",
             params![
@@ -968,6 +986,11 @@ impl Store {
                 frame.progress.is_some()
             ],
         )?;
+        if let (Some(tx), Some(change)) = (stage, &frame.checkpoint) {
+            change.stage(&tx, frame)?;
+            tx.commit()?;
+            packing::stop_at("bridge_staged");
+        }
         if let Some(split) = &mut self.split {
             split.reserve_next();
         }
@@ -1002,11 +1025,15 @@ impl Store {
             // reproduces the assigned offsets. Multi-journal publication and any
             // lease changes (completion or wake) use the FULL-synchronous coordinator.
             let db = match (&mut self.single_journal_index, &frame.completion) {
-                (Some(index), None) if wake_topic.is_none() => index,
+                (Some(index), None) if wake_topic.is_none() && frame.checkpoint.is_none() => index,
                 _ => &mut self.db,
             };
             let tx = db.transaction()?;
             let offset = index(&tx, frame, partition, address)?;
+            if frame.checkpoint.is_some() {
+                packing::stop_at("bridge_synced");
+                crate::bridge::finish(&tx, offset)?;
+            }
             if self.activity.is_some() {
                 crate::operations::index_status(&tx, self.split.is_some(), offset, &frame.event)?;
             }
@@ -1016,6 +1043,9 @@ impl Store {
                 wake_topic = None;
             }
             tx.commit()?;
+            if frame.checkpoint.is_some() {
+                packing::stop_at("bridge_committed");
+            }
             Ok(Position { partition, offset })
         });
         let cleanup = self
