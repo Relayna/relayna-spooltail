@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.4.0
+
+- [Commit private Bridge state](docs/clients.md#atomic-bridge-transitions) with a counted deferral, progress event or terminal settlement. Exact retries recover their original receipts.
+- [Reserve an external effect](docs/clients.md#reserve-an-external-effect) once under a live work lease. Verify sealed approval when required and serialize reservations with cancellation. Reconcile unknown outcomes with the provider.
+- [Back up the volume](docs/deployment.md#upgrade-to-040) before upgrading. Chart 0.5.0 selects broker 0.4.0. The new methods require explicit adoption by native workers.
+
 ### 0.3.0
 
 - Store [private Bridge checkpoints](docs/clients.md#private-bridge-checkpoints) over TLS in authenticated namespaces. Pass `SpooltailCheckpointStore` to Relayna SDK 1.19.0 for jobs, external effects, streams or MCP task ownership.

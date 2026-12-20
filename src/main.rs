@@ -2,6 +2,7 @@
 mod bench_lock;
 #[cfg(feature = "bench-tls")]
 mod bench_tls;
+mod bridge;
 mod claim_wait;
 mod dashboard;
 mod feedback;
@@ -244,6 +245,9 @@ async fn publish_frame(
                 {
                     // Other writes for this task must wait for the intent to commit.
                     target.check(store, &task, &frame)?;
+                }
+                if let Some(TaskIntent::Cancellation(target)) = &intent {
+                    store.check_effect_unreserved(&target.task_topic, &task)?;
                 }
                 if let Some(TaskIntent::Control(target)) = &intent {
                     store.check_feedback_admission(&task, &target.task_topic, &frame)?;

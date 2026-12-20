@@ -198,6 +198,8 @@ impl Spooltail for Api {
             deferred_wakes,
             private_checkpoints: self.1.enabled(),
             fenced_progress: true,
+            atomic_checkpoints: self.1.enabled(),
+            effect_reservations: self.1.enabled(),
         }))
     }
 
@@ -238,6 +240,46 @@ impl Spooltail for Api {
             .await
             .map_err(status)?;
         Ok(Response::new(wire::CheckpointResult { applied }))
+    }
+
+    async fn checkpoint_and_defer(
+        &self,
+        request: Request<wire::BridgeDeferral>,
+    ) -> Result<Response<Empty>, Status> {
+        let (metadata, _, q) = request.into_parts();
+        let transition = self.transition(&metadata, q.transition)?;
+        self.0
+            .run(move |s| transition.defer(s, q.delay_ms))
+            .await
+            .map_err(status)?;
+        Ok(Response::new(Empty {}))
+    }
+
+    async fn checkpoint_and_publish(
+        &self,
+        request: Request<wire::BridgeEvent>,
+    ) -> Result<Response<Offset>, Status> {
+        self.bridge_event(request, false).await
+    }
+
+    async fn checkpoint_and_complete(
+        &self,
+        request: Request<wire::BridgeEvent>,
+    ) -> Result<Response<Offset>, Status> {
+        self.bridge_event(request, true).await
+    }
+
+    async fn reserve_effect(
+        &self,
+        request: Request<wire::BridgeTransition>,
+    ) -> Result<Response<Empty>, Status> {
+        let (metadata, _, q) = request.into_parts();
+        let transition = self.transition(&metadata, Some(q))?;
+        self.0
+            .run(move |s| transition.reserve_effect(s))
+            .await
+            .map_err(status)?;
+        Ok(Response::new(Empty {}))
     }
 
     async fn publish_progress(
@@ -786,7 +828,7 @@ impl Spooltail for Api {
 
 fn service(broker: Broker, credentials: checkpoints::Credentials) -> SpooltailServer<Api> {
     SpooltailServer::new(Api(broker, credentials))
-        .max_decoding_message_size(2 * 1024 * 1024)
+        .max_decoding_message_size(3 * 1024 * 1024)
         // The store allows up to 64 frames of 1 MiB per history page.
         .max_encoding_message_size(70 * 1024 * 1024)
 }
