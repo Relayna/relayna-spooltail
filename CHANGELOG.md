@@ -1,24 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-20
 
-### 0.5.0
+Spooltail can now keep Relayna SDK 1.19.0 Bridge state on the same volume as work and event history. A worker can recover a provider job after a restart without a separate Redis checkpoint store. [Try the recovery walkthrough](docs/bridge.md).
 
-- [Wake deferred SDK jobs](docs/clients.md#signed-job-wake-ups) with a signed hint. The broker remembers delivery IDs and advances the next poll under a new lease.
-- Set concurrent lease, rolling claim and webhook limits per service. [Monitor Bridge operations](docs/dashboard.md#monitor-bridge-services) without publishing provider handles or checkpoint values.
-- [Back up the volume](docs/deployment.md#upgrade-to-050) before upgrading. Chart 0.6.0 selects broker 0.5.0. Profiles and wake endpoints are disabled by default.
+### Bridge workers
 
-### 0.4.0
+- Use [private checkpoints](docs/clients.md#private-bridge-checkpoints) for jobs, external effects, stream cursors and MCP ownership. Compare-and-set writes require TLS and a namespace key. `GetCapabilities` reports which features are enabled.
+- Publish progress under a live lease. Native workers can [save a checkpoint and defer, publish progress or complete](docs/clients.md#atomic-bridge-transitions) in one operation. Exact retries return the original receipt.
+- [Reserve a dispatch](docs/clients.md#reserve-an-external-effect) under a valid lease and check sealed approval where required. Reconcile an uncertain provider response before retrying. The portable SDK adapter uses ordinary checkpoint reads and conditional writes.
 
-- [Commit private Bridge state](docs/clients.md#atomic-bridge-transitions) with a counted deferral, progress event or terminal settlement. Exact retries recover their original receipts.
-- [Reserve an external effect](docs/clients.md#reserve-an-external-effect) once under a live work lease. Verify sealed approval when required and serialize reservations with cancellation. Reconcile unknown outcomes with the provider.
-- [Back up the volume](docs/deployment.md#upgrade-to-040) before upgrading. Chart 0.5.0 selects broker 0.4.0. The new methods require explicit adoption by native workers.
+### Operations and recovery
 
-### 0.3.0
+- [Wake deferred jobs](docs/clients.md#signed-job-wake-ups) with signed, deduplicated callbacks. Set concurrency, claim and wake limits per service. [Monitor polling and unknown outcomes](docs/dashboard.md#monitor-bridge-services) without exposing private handles.
+- [Bind a volume to one tenant](docs/recovery.md#isolate-a-tenant) and separate operator and worker credentials. The Python client supports SDK-created channels and the CLI reads operator credentials from a file.
+- [Run a local standby](docs/recovery.md#start-a-local-standby) that waits for the writer lock, recovers committed work and fences stale workers and stream owners. [Copy a live snapshot](docs/recovery.md#create-an-online-replica) to independent storage. Restore verifies checksums and requires new broker keys. Changes after capture require reconciliation.
 
-- Store [private Bridge checkpoints](docs/clients.md#private-bridge-checkpoints) over TLS in authenticated namespaces. Pass `SpooltailCheckpointStore` to Relayna SDK 1.19.0 for jobs, external effects, streams or MCP task ownership.
-- Discover broker features with `GetCapabilities`. Publish nonterminal updates with `PublishProgress` to reject stale worker generations without settling the lease.
-- [Back up the volume](docs/deployment.md#upgrade-to-030) before starting 0.3.0. The broker adds a coordinator table. Chart 0.4.0 supports an optional existing Secret for checkpoint credentials and TLS.
+### Upgrade from 0.2.0
+
+- [Back up the entire offline volume](docs/deployment.md#upgrade-to-100) before starting the new writer. Existing Redis state stays in Redis. Drain or reconcile outstanding work before switching stores.
+- The broker, CLI, Python client, optional native decoder and Helm chart move to 1.0.0. The chart supports a separate replica PVC. Authentication, private checkpoints, service profiles and snapshots are opt-in.
 
 ## 0.2.0 - 2026-12-19
 

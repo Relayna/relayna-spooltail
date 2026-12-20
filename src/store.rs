@@ -436,17 +436,48 @@ impl Store {
         Self::open_mode(dir, None)
     }
 
+    #[cfg(test)]
     pub fn open_mode(dir: &Path, requested: Option<&str>) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        Self::start(dir, requested, &crate::access::Access::default(), false)
+    }
+
+    pub fn start(
+        dir: &Path,
+        requested: Option<&str>,
+        access: &crate::access::Access,
+        standby: bool,
+    ) -> Result<Self> {
+        if standby {
+            ensure!(
+                access.tenant().is_some() && dir.join("index.sqlite").is_file(),
+                "standby requires broker access and an existing volume"
+            );
+        } else {
+            fs::create_dir_all(dir)?;
+        }
+        ensure!(
+            !dir.join("replica.json").try_exists()?,
+            "use restore to verify a replica before opening it"
+        );
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(!standby)
             .truncate(false)
             .open(dir.join("writer.lock"))?;
-        lock.try_lock()
-            .context("data directory already in use or locking unsupported")?;
-        let mut db = Connection::open(dir.join("index.sqlite"))?;
+        if standby {
+            lock.lock().context("wait for exclusive writer lock")?;
+        } else {
+            lock.try_lock()
+                .context("data directory already in use or locking unsupported")?;
+        }
+        let database = dir.join("index.sqlite");
+        let mut db = if standby {
+            Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        } else {
+            Connection::open(database)?
+        };
+        access.bind_volume(&db, standby)?;
         db.execute_batch(SCHEMA)?;
         crate::feedback::init(&db)?;
         let enabled = partition_index::enabled(&db)?;
@@ -504,6 +535,9 @@ impl Store {
         };
         crate::bridge::recover(&mut db)?;
         packing::recover(dir, &partitions, &packed)?;
+        if standby {
+            crate::replica::fence(&mut db)?;
+        }
         let single_journal_index = if !want_split && partitions.as_slice() == [0] {
             let index = Connection::open(dir.join("index.sqlite"))?;
             let mode: String = index.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;

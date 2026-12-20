@@ -54,9 +54,9 @@ uv run --project python --locked --no-editable python tests/bridge_acceptance.py
 uv run --no-project --python 3.13 --with ./python --with "relayna[spooltail] @ git+https://github.com/Relayna/relayna-sdk.git@fe7d3b876ac7546eb392661de1efe6c91207b8c6" python tests/bridge_acceptance.py --sdk
 ```
 
-The first test starts disposable TLS brokers, races conditional writes, checks access boundaries, kills the processes and verifies progress fencing and recovery. It also signs poll hints, checks deduplication, inspects the redacted dashboard and validates rate limits after a restart. The SDK test restarts an external job with a five-minute fallback timer, wakes it immediately by webhook, checks an ambiguous effect and reconnects a numbered SSE stream using loopback servers.
+The first test starts disposable TLS brokers, races conditional writes, checks access boundaries, kills the processes and verifies progress fencing and recovery. It also signs poll hints, checks deduplication, inspects the redacted dashboard and validates rate limits after a restart. It also checks both credential roles, starts a waiting standby, kills the primary and verifies a separate restore under rotated broker keys. The authenticated SDK test restarts an external job with a five-minute fallback timer, wakes it immediately by webhook, checks an ambiguous effect and reconnects a numbered SSE stream using loopback servers.
 
-PR checks require more than 95% line coverage independently on changed broker and Python client code. Use the CI Rust LCOV and installed Python XML reports with `python3 tools/patch_coverage.py BASE --reports coverage`, where `BASE` is the PR base commit. Stage new source files before measuring. The check excludes Rust test modules in `tests.rs` and generated Python wire files. CI also reports whole-suite coverage separately.
+PR checks require more than 95% line coverage independently on changed broker, CLI and Python client code. Use the CI reports `rust.lcov`, `cli.lcov` and `python.xml` with `python3 tools/patch_coverage.py BASE --reports coverage`, where `BASE` is the PR base commit. Stage new source files before measuring. The check excludes Rust test modules in `tests.rs` and generated Python wire files. CI also reports whole-suite coverage separately.
 
 ## Deferred work at scale
 

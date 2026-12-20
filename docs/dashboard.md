@@ -12,7 +12,7 @@ SPOOLTAIL_DASHBOARD=1 \
 
 The dashboard is off by default. The HTML, styles, JavaScript and icons ship in the broker binary. It requires a modern browser with JavaScript enabled. The browser uses the same HTTP origin for all requests.
 
-**Keep the listener on a trusted network.** Operators can read event payloads and requeue dead letters. Dashboard routes have no built-in authentication. If you use a gateway, restrict both the dashboard and the underlying HTTP routes. A read-only operator needs the dashboard pages and APIs, plus GET access to work statistics and dead-letter detail. Grant POST access to the [redrive route](workers.md#inspect-and-redrive-dead-letters) only to operators who should requeue work.
+**Keep the listener on a trusted network.** Operators can read event payloads and requeue dead letters. On a [protected broker](recovery.md#isolate-a-tenant), use an authenticated HTTPS gateway to supply the operator header after authorizing the browser user. If you use a gateway, restrict both the dashboard and the underlying HTTP routes. A read-only operator needs the dashboard pages and APIs, plus GET access to work statistics and dead-letter detail. Grant POST access to the [redrive route](workers.md#inspect-and-redrive-dead-letters) only to operators who should requeue work.
 
 ## Monitor Bridge services
 

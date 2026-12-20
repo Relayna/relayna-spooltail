@@ -1,3 +1,4 @@
+mod access;
 #[cfg(feature = "bench-lock-timing")]
 mod bench_lock;
 #[cfg(feature = "bench-tls")]
@@ -13,6 +14,7 @@ mod live;
 mod operations;
 mod packing;
 mod partition_index;
+mod replica;
 mod retention;
 mod retire;
 mod space;
@@ -799,16 +801,20 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
-const USAGE: &str = "Usage: spooltail [--help | --version | expire-before TOPIC FIRST_OFFSET]";
+const USAGE: &str = "Usage: spooltail [--help | --version | standby | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
 
 const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
 
 Commands
   -h, --help                       Show this help without opening broker storage
   -V, --version                    Print the broker version
+  standby                          Wait for the active writer to exit, then take over
+  restore SNAPSHOT SHA256          Verify and restore into a new data directory
   expire-before TOPIC FIRST_OFFSET Advance a topic's replay floor while offline
 
 Environment
+  SPOOLTAIL_ACCESS_FILE      Tenant, operator and worker keys
+  SPOOLTAIL_REPLICA_DIR      Existing directory for operator snapshots
   SPOOLTAIL_DATA             Persistent directory (default ./data)
   SPOOLTAIL_LISTEN           HTTP, SSE and WebSocket address (default 127.0.0.1:7474)
   SPOOLTAIL_GRPC_LISTEN      Optional gRPC address (TLS enabled by default)
@@ -846,12 +852,25 @@ async fn main() -> Result<()> {
             anyhow::ensure!(first > 0, "FIRST_OFFSET must be a positive integer");
             Some((topic, first))
         }
+        [cmd, snapshot, pin] if cmd == "restore" => {
+            let dir =
+                std::env::var_os("SPOOLTAIL_DATA").context("restore requires SPOOLTAIL_DATA")?;
+            return replica::restore(
+                DiskPath::new(snapshot),
+                pin,
+                DiskPath::new(&dir),
+                &access::Access::from_env()?,
+            );
+        }
+        [cmd] if cmd == "standby" => None,
         [] => None,
         _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
     };
-    let dir = std::env::var("SPOOLTAIL_DATA").unwrap_or_else(|_| "data".into());
+    let dir = std::env::var_os("SPOOLTAIL_DATA").unwrap_or_else(|| "data".into());
     let mode = std::env::var("SPOOLTAIL_INDEX_MODE").ok();
-    let mut store = Store::open_mode(DiskPath::new(&dir), mode.as_deref())?;
+    let access = access::Access::from_env()?;
+    let standby = args.first().is_some_and(|arg| arg == "standby");
+    let mut store = Store::start(DiskPath::new(&dir), mode.as_deref(), &access, standby)?;
     if let Some((topic, first)) = expire {
         return store.expire_before(topic, first);
     }
@@ -885,9 +904,10 @@ async fn main() -> Result<()> {
         tokio::spawn(retention::run(broker.clone(), retention_topics));
     }
     #[cfg(feature = "bench-transports")]
-    if grpc::SETTINGS
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
+    if access.tenant().is_some()
+        || grpc::SETTINGS
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
     {
         anyhow::ensure!(
             [
@@ -905,7 +925,7 @@ async fn main() -> Result<()> {
     if let Ok(addr) = std::env::var("SPOOLTAIL_BENCH_GRPC") {
         return grpc::serve_benchmark(broker, &addr).await;
     }
-    let grpc_listener = grpc::Listener::bind_from_env(broker.clone()).await?;
+    let grpc_listener = grpc::Listener::bind_from_env(broker.clone(), access.clone()).await?;
     if retire {
         tokio::spawn(retire::run(broker.clone()));
     }
@@ -914,7 +934,6 @@ async fn main() -> Result<()> {
     }
     let hooks = broker.run(|s| Ok(bridge::routes(&s.profiles))).await?;
     let app = Router::new()
-        .merge(hooks)
         .route("/queues", get(operations::queues))
         .route(
             "/topics/{topic}/work/{group}",
@@ -975,7 +994,18 @@ async fn main() -> Result<()> {
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]
     let app = app.route("/bench/ping", get(|| async { StatusCode::NO_CONTENT }));
-    let app = app
+    let app = replica::routes(
+        app,
+        &access,
+        std::env::var_os("SPOOLTAIL_REPLICA_DIR")
+            .as_deref()
+            .map(DiskPath::new),
+        DiskPath::new(&dir),
+    )?;
+    // The callback adapter has its own HMAC authority. It needs no operator key.
+    let app = access
+        .protect(app)
+        .merge(hooks)
         .layer(axum::middleware::map_response(
             http_errors::normalize_rejection,
         ))

@@ -230,12 +230,16 @@ async fn checkpoint_credentials_cannot_enable_plaintext_access() -> Result<()> {
         None,
         None,
     ];
-    let listener = Listener::bind(broker.clone(), settings.clone())
+    let listener = Listener::bind(broker.clone(), settings.clone(), Default::default())
         .await?
         .unwrap();
     assert!(listener.listener.local_addr()?.ip().is_loopback());
     settings[4] = Some(dir.path().join("keys").into_os_string());
-    assert!(Listener::bind(broker, settings).await.is_err());
+    assert!(
+        Listener::bind(broker, settings, Default::default())
+            .await
+            .is_err()
+    );
     Ok(())
 }
 

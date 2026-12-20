@@ -4,9 +4,15 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-**Source version 0.5.0** adds [signed provider wake-ups and service limits](docs/clients.md#bridge-service-profiles) for Relayna SDK 1.19.0 and a [Bridge dashboard](docs/dashboard.md#monitor-bridge-services). Use the private checkpoint store without Redis. Native workers can [save state together with work transitions](docs/clients.md#atomic-bridge-transitions). [Back up the volume](docs/deployment.md#upgrade-to-050) before upgrading.
+## What's new in 1.0.0
 
-**[Release 0.1.0](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0)** includes the Python wheel, optional native decoder source, Linux amd64 broker image archive and Helm chart 0.2.0. The broker remains a prototype. It has one writer per data directory, no general broker authentication, no broker replication and no automatic failover. Keep both listeners private.
+A Relayna SDK 1.19.0 worker can now save a provider job ID in Spooltail, release its lease, and resume polling after a restart. The job ID stays out of public event history. [Run the Bridge walkthrough](docs/bridge.md) or [upgrade from 0.2.0](docs/deployment.md#upgrade-to-100).
+
+- [Use private checkpoints](docs/clients.md#private-bridge-checkpoints) without Redis. Native workers can [commit a checkpoint with a work transition](docs/clients.md#atomic-bridge-transitions) and [reserve an external effect](docs/clients.md#reserve-an-external-effect).
+- [Wake jobs with signed callbacks](docs/clients.md#signed-job-wake-ups), cap claim rates and [inspect Bridge operations](docs/dashboard.md#monitor-bridge-services).
+- [Protect each tenant](docs/recovery.md#isolate-a-tenant) with separate worker and operator keys. A [local standby](docs/recovery.md#start-a-local-standby) handles process exit on the same volume. A [verified snapshot](docs/recovery.md#create-an-online-replica) restores state through the time of capture.
+
+Build from this checkout for 1.0.0. Authentication is opt-in. Keep the listeners private and use TLS for service credentials.
 
 [![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
 
@@ -69,7 +75,7 @@ The [illustrated walkthrough](docs/quickstart.md) uses the Python client from th
 - **Build a client** with [gRPC, SSE or WebSocket](docs/clients.md), [the Protobuf contract](proto/spooltail/v1/spooltail.proto) and [the worker lifecycle](docs/workers.md).
 - **Monitor queues** in a [terminal](docs/dashboard.md#monitor-queues-in-a-terminal) with `spooltailctl monitor --queue jobs workers` or use the [Svelte dashboard](docs/dashboard.md).
 - **Operate the broker** with [partition placement](docs/partitions.md), [retention and disk limits](docs/storage.md), [Docker and Helm](docs/deployment.md) or [AKS recovery](docs/aks-recovery.md).
-- **Evaluate the prototype** with [storage design](docs/design.md), [acceptance criteria](docs/expectations.md), [benchmarks](benchmarks/README.md) and the [changelog](CHANGELOG.md).
+- **Evaluate Spooltail** with [storage design](docs/design.md), [acceptance criteria](docs/expectations.md), [benchmarks](benchmarks/README.md) and the [changelog](CHANGELOG.md).
 - **Integrate with Relayna** through the [SDK task service](https://github.com/Relayna/relayna-sdk), [Gateway](https://github.com/Relayna/relayna-gateway) and [Studio](https://github.com/Relayna/relayna-studio). The [Relayna map](https://github.com/Relayna/relayna) covers the complete stack.
 
 ## Verify

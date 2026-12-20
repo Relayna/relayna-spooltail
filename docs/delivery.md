@@ -37,4 +37,6 @@ A gap means the requested cursor is unknown or history has expired. Stop consume
 | Broker stopped during a write | Verify the old writer has exited. Restart one compatible binary with the same data directory and settings. A complete journal suffix can be recovered. An incomplete final frame can be discarded. Check the receipt or retry the identical request. |
 | Lock held, complete frame corrupt, volume missing or identity uncertain | Stop. Preserve the volume and logs. Never remove a lock to force a second writer or initialize an empty replacement as recovery. Verify fencing and restore a known consistent backup in isolation. |
 
+For process failover on the existing disk or a verified online copy, see [access and recovery](recovery.md).
+
 Back up the **entire offline directory**, including journals, packed files, SQLite indexes and SQLite recovery files. Journals alone cannot restore all settlements and checkpoints. Protect external consumer databases separately. Review the [storage design](design.md#commit-crash-and-restart) and [AKS recovery drill](aks-recovery.md#recovery-drill-and-incident-response) for failure boundaries.

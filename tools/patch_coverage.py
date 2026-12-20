@@ -1,4 +1,4 @@
-"""Enforce >95% changed-line coverage independently for broker and Python SDK."""
+"""Enforce >95% changed-line coverage independently for broker, CLI and Python SDK."""
 
 import argparse
 import re
@@ -86,17 +86,21 @@ def main():
                 "--",
                 "src",
                 "python/src",
+                "cli/src",
             ],
             text=True,
         )
     )
     rust = {
-        p: lines for p, lines in patch.items() if p.endswith(".rs") and not p.endswith("/tests.rs")
+        p: lines for p, lines in patch.items()
+        if p.startswith("src/") and p.endswith(".rs") and not p.endswith("/tests.rs")
     }
+    cli = {p: lines for p, lines in patch.items() if p.startswith("cli/src/") and p.endswith(".rs")}
     python = {p: lines for p, lines in patch.items() if p.endswith(".py") and "/_wire/" not in p}
     broker_ok = check("Rust", rust, rust_lines(args.reports / "rust.lcov"))
     sdk_ok = check("Python", python, python_lines(args.reports / "python.xml"))
-    if not broker_ok or not sdk_ok:
+    cli_ok = check("CLI", cli, rust_lines(args.reports / "cli.lcov"))
+    if not broker_ok or not sdk_ok or not cli_ok:
         raise SystemExit("Each changed component must exceed 95% line coverage")
 
 

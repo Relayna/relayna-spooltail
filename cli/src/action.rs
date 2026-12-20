@@ -101,7 +101,7 @@ impl Api {
                 };
                 Ok(
                     json!({"ok":true,"broker":self.base.as_str(),"cli_version":env!("CARGO_PKG_VERSION"),
-                    "broker_version":page["version"],"auth":"none","queue_discovery":page["scope"]}),
+                    "broker_version":page["version"],"auth":if self.authenticated { "bearer" } else { "none" },"queue_discovery":page["scope"]}),
                 )
             }
             Command::Stats => self.get(&["stats"]),

@@ -584,6 +584,7 @@ impl Spooltail for Api {
         &self,
         request: Request<wire::DeadLetterRedriveRequest>,
     ) -> Result<Response<Empty>, Status> {
+        crate::access::operator(&request)?;
         let q = request.into_inner();
         self.0
             .run(move |s| s.redrive_dead_letter(&q.topic, &q.group, q.offset, q.generation))
@@ -761,6 +762,7 @@ impl Spooltail for Api {
         &self,
         request: Request<Partition>,
     ) -> Result<Response<Partition>, Status> {
+        crate::access::operator(&request)?;
         let partition = request.into_inner();
         let id = partition.id;
         self.0
@@ -787,6 +789,7 @@ impl Spooltail for Api {
         &self,
         request: Request<MoveTaskRequest>,
     ) -> Result<Response<Partition>, Status> {
+        crate::access::operator(&request)?;
         let q = request.into_inner();
         let from = q
             .from_partition
@@ -863,13 +866,17 @@ pub const SETTINGS: [&str; 6] = [
 ];
 
 impl Listener {
-    pub async fn bind_from_env(broker: Broker) -> Result<Option<Self>> {
-        Self::bind(broker, SETTINGS.map(std::env::var_os)).await
+    pub async fn bind_from_env(
+        broker: Broker,
+        access: crate::access::Access,
+    ) -> Result<Option<Self>> {
+        Self::bind(broker, SETTINGS.map(std::env::var_os), access).await
     }
 
     async fn bind(
         broker: Broker,
         settings: [Option<std::ffi::OsString>; 6],
+        access: crate::access::Access,
     ) -> Result<Option<Self>> {
         if settings.iter().all(Option::is_none) {
             return Ok(None);
@@ -881,6 +888,10 @@ impl Listener {
             Some(value) if value == "off" => false,
             _ => anyhow::bail!("SPOOLTAIL_GRPC_TLS must be on or off"),
         };
+        anyhow::ensure!(
+            tls || access.tenant().is_none(),
+            "broker credentials require gRPC TLS"
+        );
         let addr: std::net::SocketAddr = addr
             .context("set SPOOLTAIL_GRPC_LISTEN to enable gRPC")?
             .to_str()
@@ -912,7 +923,10 @@ impl Listener {
                 crate::bridge::Profiles::load(Path::new(&file), |ns| credentials.contains(ns))?;
             broker.run(move |s| s.configure_profiles(profiles)).await?;
         }
-        let server = builder.add_service(service(broker, credentials));
+        let server = builder.add_service(tonic::service::interceptor::InterceptedService::new(
+            service(broker, credentials),
+            move |request| access.intercept(request),
+        ));
         let listener = TcpListener::bind(addr)
             .await
             .context("bind gRPC TCP listener")?;

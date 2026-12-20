@@ -21,6 +21,7 @@ pub fn id(value: &str) -> Result<()> {
 pub struct Api {
     pub base: Url,
     client: Client,
+    pub(crate) authenticated: bool,
     pub dry_run: bool,
 }
 
@@ -37,7 +38,31 @@ impl Api {
         {
             return Err(bad_url());
         }
+        let mut headers = reqwest::header::HeaderMap::new();
+        let credential = std::env::var_os("SPOOLTAIL_OPERATOR_TOKEN_FILE");
+        if let Some(path) = &credential {
+            let local = base.host_str().is_some_and(|host| {
+                matches!(host, "localhost" | "[::1]")
+                    || host
+                        .parse::<std::net::Ipv4Addr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+            if !local && base.scheme() != "https" {
+                return Err(invalid("Operator credentials require HTTPS or loopback"));
+            }
+            let raw = std::fs::read_to_string(path)
+                .map_err(|_| invalid("Cannot read operator token file"))?;
+            let token = raw.trim_end_matches(['\r', '\n']);
+            if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(invalid("Invalid operator token"));
+            }
+            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| invalid("Invalid operator token"))?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
         let client = Client::builder()
+            .default_headers(headers)
             .user_agent(concat!("spooltailctl/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -48,6 +73,7 @@ impl Api {
         Ok(Self {
             base,
             client,
+            authenticated: credential.is_some(),
             dry_run,
         })
     }

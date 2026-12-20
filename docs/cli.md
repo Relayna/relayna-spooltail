@@ -1,6 +1,6 @@
 # Operate Spooltail from a terminal
 
-`spooltailctl` is a standalone Rust client for humans, scripts and agents. It connects to a running broker over HTTP. Build the 0.2.0 CLI and broker from this checkout for explicit queue registration. On older brokers, pass the topic and group to the monitor with `--queue`.
+`spooltailctl` is a standalone Rust client for humans, scripts and agents. It connects to a running broker over HTTP. Explicit queue registration requires version 0.2.0 or later. On older brokers, pass the topic and group to the monitor with `--queue`.
 
 ## Get started
 
@@ -15,7 +15,7 @@ spooltailctl --json schema
 
 For a user-level installation, run `cargo install --locked --path cli` instead and put Cargo's bin directory on PATH. The CLI runs without Python, Node or a browser. The broker keeps its existing startup command.
 
-Set `SPOOLTAIL_BROKER` to the HTTP listener or pass `--broker` to override it. The default is `http://127.0.0.1:7474`. Use a private listener or a trusted HTTPS gateway. The broker has no authentication. The CLI rejects credentials in URLs, ignores redirects and does not retry writes. Never put secrets in command arguments. Dry runs print the body.
+Set `SPOOLTAIL_BROKER` to the HTTP listener or pass `--broker` to override it. The default is `http://127.0.0.1:7474`. Use a private listener or a trusted HTTPS gateway. For a [protected broker](recovery.md#isolate-a-tenant), set `SPOOLTAIL_OPERATOR_TOKEN_FILE` to a file containing the operator key. The CLI sends a bearer header over HTTPS or loopback. `doctor` reports the configured credential mode. The CLI rejects credentials in URLs, ignores redirects and does not retry writes. Never put secrets in command arguments. Dry runs print the body.
 
 ```sh
 spooltailctl doctor
