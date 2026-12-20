@@ -10,6 +10,8 @@ Spooltail stores tasks and events on one volume. A pool of workers can share a q
 
 | Goal | Guide |
 | --- | --- |
+| Resume a Bridge job after a restart | [Bridge walkthrough](bridge.md) · [SDK integration](clients.md#private-bridge-checkpoints) |
+| Protect tenant data and recover a broker | [Access, standby and snapshots](recovery.md) · [Upgrade to 1.0.0](deployment.md#upgrade-to-100) |
 | Operate queues without a browser | [Native CLI and JSON output](cli.md) |
 | Run a worker and see its result | [Local walkthrough](quickstart.md) · [Python client](clients.md#python-client) |
 | Resume a browser or service | [SSE and WebSocket](clients.md#try-replay-with-curl-or-websocket) · [gRPC](clients.md#enable-grpc) · [HTTP routes and errors](api.md) |
@@ -22,7 +24,7 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-The walkthrough uses **1.0.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For the redesigned dashboard and queue registration, build the broker from this checkout.
+The walkthrough uses **1.0.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
 
 | Version | What to check |
 | --- | --- |

@@ -6,7 +6,7 @@ Run one broker with the Python client from the same checkout. A worker finishes 
 
 Use two terminals in the **repository root** on a Unix host. You need Rust and Cargo (tested with 1.95), a C compiler and linker, Python 3.11, uv, curl and network access for dependencies. The dashboard needs a modern browser. No external services or credentials are required.
 
-Use the [0.2.0 source tree](index.md#version-and-scope) for the dashboard shown here. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
+Use the [1.0.0 source tree](index.md#version-and-scope) for the broker and client. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
 
 Use clean shells without existing `SPOOLTAIL_*` settings. Choose two unused loopback ports. This walkthrough leaves broker authentication off. This exercise explicitly disables gRPC TLS and enables a dashboard that can read payloads and requeue work. Keep both listeners on loopback and use synthetic data.
 
@@ -29,7 +29,7 @@ start_demo_broker
 The version and startup lines on the fresh volume were as follows.
 
 ```text
-spooltail 0.2.0
+spooltail 1.0.0
 Listening 127.0.0.1:22473 recovered_frames=0
 gRPC listening on http://127.0.0.1:22474
 ```
@@ -58,7 +58,7 @@ async def main():
         print("claimed", offset, "generation", lease.generation)
         running = {"task_id": "T7", "event_id": "E41", "status": "running"}
         done = {"task_id": "T7", "event_id": "E42", "status": "completed"}
-        await client.publish("status", running)
+        await client.publish_progress(lease, "status", running)
         print("completed", await client.complete(lease, "status", done))
         print("next claim", await client.claim("jobs", "workers"))
 
@@ -75,7 +75,7 @@ PY
 The client printed the following on an empty volume. Offsets can differ if other records are present.
 
 ```text
-relayna-spooltail 0.2.0
+relayna-spooltail 1.0.0
 claimed 1 generation 1
 completed 3
 next claim None
@@ -83,7 +83,7 @@ audit read ['E41', 'E42']
 audit committed through 2
 ```
 
-The worker uses `complete` to settle the claim and append the terminal status in one operation. Reading both statuses leaves the checkpoint unchanged. The audit consumer deliberately commits just the first record. A real consumer should make its effects durable before committing.
+The worker uses `publish_progress` to check its lease before publishing E41. It uses `complete` to settle the claim and append the terminal status in one operation. Reading both statuses leaves the checkpoint unchanged. The audit consumer deliberately commits just the first record. A real consumer should make its effects durable before committing.
 
 ## Inspect the task
 
@@ -146,7 +146,7 @@ id: E42
 
 The settled work stays out of the queue. The stream group resumes at E42 from its saved numeric checkpoint. The task stream independently resumes after the supplied event ID and ends at the terminal status. Reading `next` alone does not advance the audit group.
 
-These screenshots and results use synthetic data from the local 0.2.0 walkthrough. Times and disk usage vary by machine.
+The dashboard screenshots show the same synthetic task on 0.2.0. Times and disk usage vary by machine. Next, [resume a Bridge job after restart](bridge.md) with TLS and a private checkpoint.
 
 ## Stop or troubleshoot
 

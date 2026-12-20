@@ -4,7 +4,12 @@ Use the repository root for build and chart commands. Private checkpoint RPCs an
 
 ## Upgrade to 1.0.0
 
-Stop the old broker and back up the entire offline volume. Keep the 0.5.0 settings and start a single 1.0.0 writer. The coordinator adds tables for a tenant binding and retired key fingerprints. Existing volumes start unbound. The journal and `spooltail.v1` wire format are unchanged. Upgrade clients before requiring broker credentials.
+You can upgrade directly from 0.2.0. The broker opens existing journals and adds coordinator tables for private state, transition receipts, service limits, tenant binding and retired key fingerprints. Existing volumes start unbound. The new RPCs extend the `spooltail.v1` service.
+
+1. Pause producers, callback adapters and workers. Stop the broker and save the complete offline directory, binary and configuration. Include SQLite recovery files, partition indexes and packed journals.
+2. Start one 1.0.0 writer on the same volume with the existing configuration. Check known task histories, queue depths and committed stream positions before resuming traffic. Upgrade clients before requiring credentials.
+3. [Enable TLS and private checkpoints](clients.md#private-bridge-checkpoints) for new Bridge work. Keep services with unfinished Redis checkpoints on their previous store until drained or reconciled. Enable [service profiles](clients.md#bridge-service-profiles) only after matching each deployment, namespace and work group.
+4. Run the [Bridge walkthrough](bridge.md) on a separate disposable volume. Verify that the replacement worker can complete the original task. Test recovery procedures before relying on a standby or snapshot.
 
 To [protect a tenant](recovery.md#isolate-a-tenant), provide `SPOOLTAIL_ACCESS_FILE` and TLS on any gRPC listener. Once bound, the volume requires the matching tenant on every open. Earlier binaries ignore that protection. For rollback, stop workers and any standby, isolate listeners, preserve the current volume and restore the pre-upgrade backup. Reconcile any later effects, submissions and consumer progress.
 
@@ -37,7 +42,7 @@ Chart 0.4.0 selects broker 0.3.0. Use a local build until that image is availabl
 3. If you enable the dashboard, allow extra time and disk space for the initial [status index](dashboard.md#filter-a-dashboard-tab). The broker indexes retained events before accepting connections. Check readiness before resuming traffic.
 4. To roll back, stop the new broker and restore the offline backup before starting the previous binary.
 
-Chart 0.3.0 defaults to broker 0.2.0. Until that image is published, supply a locally built image through `image.repository` and `image.tag`. The download examples below use the published 0.1.0 artifacts.
+Chart 0.3.0 defaults to broker 0.2.0. Until that image is published, supply a locally built image through `image.repository` and `image.tag`. The release artifacts section lists the older published binaries.
 
 ## Upgrade to 0.1.0
 
@@ -49,18 +54,18 @@ Chart 0.2.0 defaults to broker 0.1.0.
 
 ## Run the broker in Docker
 
-Use a new volume name if `spooltail-data` already exists. With Docker and registry access, pull the Linux amd64 broker from GitHub Container Registry and use a named volume for its journal and SQLite index. For an unreleased checkout, build locally with `docker build -t spooltail:local .` and use that image in the run command.
+Use a new volume name if `spooltail-data` already exists. Build 1.0.0 locally from this checkout. The example uses a named volume for the journal and SQLite index, with anonymous listeners restricted to loopback.
 
 ```sh
-docker pull ghcr.io/relayna/relayna-spooltail:0.1.0
+docker build -t relayna-spooltail:1.0.0 .
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  ghcr.io/relayna/relayna-spooltail:0.1.0
+  relayna-spooltail:1.0.0
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm ghcr.io/relayna/relayna-spooltail:0.1.0 --version` to check the broker version. See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for the matching release notes.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:1.0.0 --version` to check the broker version. See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for the matching release notes.
 
 Stop the foreground container with Ctrl+C. The named volume survives `--rm`. Confirm it belongs to this test before reusing it.
 
@@ -70,10 +75,10 @@ Check the target cluster and namespace first. Stop if the context is unfamiliar 
 
 The [Helm chart](https://github.com/Relayna/relayna-spooltail/tree/main/deploy/helm/spooltail) defaults to one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC by default. Set `persistence.keep=true` to retain it, or use `persistence.existingClaim` for an exclusive existing claim. See the [AKS recovery guide](aks-recovery.md) for optional zone-redundant storage, safe upgrades, backup and failover drills.
 
+For a local cluster, load the image built above into the cluster's image store before installing the chart. For a remote cluster, set `image.repository` to a registry path where the nodes can pull your 1.0.0 build.
+
 ```sh
-gh release download v0.1.0 --repo Relayna/relayna-spooltail --pattern spooltail-0.2.0.tgz
-helm install spooltail ./spooltail-0.2.0.tgz \
-  --set image.repository=ghcr.io/relayna/relayna-spooltail
+helm install spooltail ./deploy/helm/spooltail --set persistence.keep=true
 ```
 
 ## Release artifacts

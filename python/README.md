@@ -10,6 +10,10 @@ The 0.4.0 client adds [atomic checkpoint operations and effect reservations](../
 
 The 0.3.0 client adds `SpooltailCheckpointStore` for Relayna Bridge, `get_capabilities()` for discovery and `publish_progress(lease, status_topic, event)` for lease-checked updates. Follow the [TLS and checkpoint setup](../docs/clients.md#private-bridge-checkpoints) with the matching broker.
 
+## Install the 1.0.0 client from source
+
+From this checkout, run `uv pip install ./python` in the application environment. [Resume a Bridge job](../docs/bridge.md) with a private checkpoint or [connect a Relayna SDK 1.19.0 service](../docs/clients.md#authenticate-a-service). The older 0.1.0 wheel below predates these APIs.
+
 ## Install from GitHub Releases
 
 Download a pinned wheel from [Relayna's Spooltail releases](https://github.com/Relayna/relayna-spooltail/releases) and install it into your application's environment. Select the released version compatible with your broker. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the portable wheel and a separate optional native decoder source archive. For a complete loopback example with a temporary environment, see [Complete and replay a task](../docs/quickstart.md). Run these commands in an empty directory with an active virtual environment, uv and GitHub CLI.

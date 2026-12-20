@@ -4,7 +4,7 @@ Run commands from the repository root. The [local walkthrough](quickstart.md) st
 
 ## Python client
 
-Install the `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
+For 1.0.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
 
 ## Authenticate a service
 
@@ -28,7 +28,7 @@ The SDK publishes a single work event for each task ID. Concurrent publishes of 
 
 ## Private Bridge checkpoints
 
-Spooltail 0.3.0 and its matching Python client can store [Relayna Bridge 1.19.0](https://github.com/Relayna/relayna-sdk/blob/sdk-v1.19.0/docs/bridge.md) state on the same volume as work and history. Use this option for a new service. Existing Redis records do not migrate automatically. Keep existing workers and their recovery store together until all outstanding tasks are resolved.
+Since 0.3.0, Spooltail and its matching Python client can store [Relayna Bridge 1.19.0](https://github.com/Relayna/relayna-sdk/blob/sdk-v1.19.0/docs/bridge.md) state on the same volume as work and history. Use this option for a new service. Existing Redis records do not migrate automatically. Keep existing workers and their recovery store together until all outstanding tasks are resolved.
 
 1. [Enable gRPC with TLS](#enable-grpc). Create a protected JSON file mapping each checkpoint namespace to a separate random token. For a single namespace, run the following command in a private, empty directory outside the checkout. The file is created exclusively.
 
@@ -78,7 +78,7 @@ async def run_job_worker(job_options):
 
 ### Atomic Bridge transitions
 
-Spooltail 0.4.0 adds four native methods to `SpooltailCheckpointStore`. These require the same TLS connection and namespace credential as ordinary checkpoint writes. The portable Relayna SDK 1.19.0 adapter continues to call `read` and `compare_and_set`. To use the stronger guarantees, call these methods explicitly from a worker that holds a Spooltail lease.
+Spooltail 0.4.0 introduced four native methods on `SpooltailCheckpointStore`. These require the same TLS connection and namespace credential as ordinary checkpoint writes. The portable Relayna SDK 1.19.0 adapter continues to call `read` and `compare_and_set`. To use the stronger guarantees, call these methods explicitly from a worker that holds a Spooltail lease.
 
 Check `(await client.get_capabilities()).atomic_checkpoints` before accepting work that depends on these guarantees. Use a unique checkpoint key per operation. Each call compares the **entire** prior string, including whitespace, and checks the lease, generation, task ID and deadline. A new key takes `expected=None`.
 
@@ -126,7 +126,7 @@ A reservation records the dispatch decision permanently, even if the private val
 
 ### Bridge service profiles
 
-Spooltail 0.5.0 can limit a Bridge worker group, show a redacted view of its operations, and wake a deferred Relayna SDK 1.19.0 job when a provider sends a callback. All three features are opt-in. First configure [private checkpoints](#private-bridge-checkpoints). Use a new, separate secret for each service's callback adapter. Never reuse a namespace token.
+Since 0.5.0, Spooltail can limit a Bridge worker group, show a redacted view of its operations, and wake a deferred Relayna SDK 1.19.0 job when a provider sends a callback. All three features are opt-in. First configure [private checkpoints](#private-bridge-checkpoints). Use a new, separate secret for each service's callback adapter. Never reuse a namespace token.
 
 Create a protected profile file outside the checkout. This example uses the existing `reports` checkpoint namespace, service `reports`, deployment `test` and the SDK's default work group. Keep the file private. Each top-level name is a service.
 
