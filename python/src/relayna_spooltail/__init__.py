@@ -33,6 +33,7 @@ from .client import (
     WorkStats,
 )
 from .replay import NumericBatch, NumericRow
+from .webhook import bridge_wake_request
 
 __all__ = [
     "AuditCursor",
@@ -65,4 +66,5 @@ __all__ = [
     "StreamMembership",
     "SubscriptionError",
     "WorkStats",
+    "bridge_wake_request",
 ]

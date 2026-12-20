@@ -37,6 +37,7 @@ pub(crate) fn error_body(error: &anyhow::Error) -> (StatusCode, &'static str, Va
         Some(Problem::StaleLease(_)) => (StatusCode::CONFLICT, "stale_lease"),
         Some(Problem::FeedbackPending) => (StatusCode::CONFLICT, "feedback_pending"),
         Some(Problem::Capacity) => (StatusCode::SERVICE_UNAVAILABLE, "disk_capacity"),
+        Some(Problem::BridgeQuota) => (StatusCode::TOO_MANY_REQUESTS, "bridge_quota"),
         Some(Problem::ServiceQuota) => (StatusCode::TOO_MANY_REQUESTS, "service_quota"),
         Some(Problem::Missing) => (StatusCode::NOT_FOUND, "not_found"),
         None => {

@@ -10,6 +10,7 @@ The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restri
 
 | Method and path | Behavior |
 | --- | --- |
+| `POST /bridge/v1/wake/{service}` | [Send a signed poll hint](clients.md#signed-job-wake-ups) to a configured service. Disabled by default. |
 | `GET /queues` | Discover up to 24 queue summaries, total depth, storage capacity, scope and broker version. Pass the opaque `next` cursor as `after`. |
 | `PUT /topics/{topic}/work/{group}` | Register the pair for discovery. Returns `topic`, `group` and whether the registration was `created`. |
 | `DELETE /topics/{topic}/work/{group}` | Unregister the pair. Returns `topic`, `group` and whether a registration was `removed`. Leaves messages, leases and progress intact. |

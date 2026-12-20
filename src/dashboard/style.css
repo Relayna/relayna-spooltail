@@ -2044,6 +2044,24 @@ dialog:has(.dead-content) > .row {
     flex-wrap: wrap;
   }
 }
+.bridge .listing {
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.bridge .listing:not(:first-child) {
+  border-top: 1px solid var(--stroke);
+}
+.bridge .identity {
+  min-width: 0;
+}
+.bridge .wait-link {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 620;
+}
+#browser .bridge {
+  margin-bottom: 16px;
+}
 @property --tw-translate-x {
   syntax: "*";
   inherits: false;

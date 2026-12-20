@@ -1,6 +1,14 @@
 # Docker and Helm
 
-Use the repository root for build and chart commands. Only the private checkpoint RPCs authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
+Use the repository root for build and chart commands. Private checkpoint RPCs and signed wake routes authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
+
+## Upgrade to 0.5.0
+
+Stop the broker and back up the entire offline volume. Keep the 0.4.0 configuration and start a single 0.5.0 writer. The broker adds coordinator tables for claim windows, delivery receipts and pending signals. The journal format stays unchanged. Existing services can continue with profiles disabled.
+
+Helm chart 0.6.0 selects broker 0.5.0. To enable [service profiles](clients.md#bridge-service-profiles), add `profiles.json` to the existing TLS and checkpoint Secret and set `bridgeProfiles=true` alongside `bridgeSecretName`. The chart mounts the file read-only. Keep secrets out of chart values. Configure the dashboard separately. Rotate secrets at the callback adapter and restart the broker with the updated file. Keep HTTP private and expose only the required wake path through a protected HTTPS gateway.
+
+Before a rollback, stop incoming callbacks and workers, drain or reconcile pending hints and save the current volume. An older broker ignores the profile limits and cannot deduplicate callbacks. Restoring a backup loses newer receipts and checkpoint writes.
 
 ## Upgrade to 0.4.0
 

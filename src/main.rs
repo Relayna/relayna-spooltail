@@ -815,6 +815,7 @@ Environment
   SPOOLTAIL_GRPC_TLS_CERT    PEM certificate chain
   SPOOLTAIL_GRPC_TLS_KEY     PEM private key
   SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE  Private checkpoint namespace tokens (TLS only)
+  SPOOLTAIL_BRIDGE_PROFILES_FILE  Optional service limits, dashboard data and signed wake hooks
   SPOOLTAIL_DASHBOARD        Set to 1 to serve /dashboard/ for trusted operators
   SPOOLTAIL_WAKE_DEFERRED    Set to 1 to wake deferred .tasks on .feedback or .cancel
 
@@ -911,7 +912,9 @@ async fn main() -> Result<()> {
     if let Some(min_age) = pack_min_age {
         tokio::spawn(packing::run(broker.clone(), min_age));
     }
+    let hooks = broker.run(|s| Ok(bridge::routes(&s.profiles))).await?;
     let app = Router::new()
+        .merge(hooks)
         .route("/queues", get(operations::queues))
         .route(
             "/topics/{topic}/work/{group}",

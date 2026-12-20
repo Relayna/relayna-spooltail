@@ -6,10 +6,28 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 
 mod effects;
+mod monitor;
+mod profiles;
+mod webhook;
+pub(crate) use profiles::Profiles;
+pub(crate) use webhook::routes;
+#[cfg(test)]
+mod tests;
 
 pub(crate) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bridge_pending (
+        "CREATE TABLE IF NOT EXISTS bridge_claims(topic TEXT, name TEXT, at INTEGER);
+         CREATE INDEX IF NOT EXISTS bridge_window ON bridge_claims(topic,name,at);
+         CREATE TABLE IF NOT EXISTS bridge_wakes(
+            service TEXT, delivery TEXT, task TEXT, received INTEGER,
+            PRIMARY KEY(service,delivery)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS bridge_received ON bridge_wakes(service,received);
+         CREATE TABLE IF NOT EXISTS bridge_signals(
+            work_offset INTEGER, work_group TEXT, namespace TEXT, key TEXT,
+            PRIMARY KEY(work_offset,work_group)
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS bridge_pending (
             namespace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
             topic TEXT NOT NULL, task TEXT NOT NULL, event_id TEXT NOT NULL,
             fingerprint BLOB NOT NULL, PRIMARY KEY(namespace,key), UNIQUE(topic,task,event_id)
@@ -28,6 +46,20 @@ pub(crate) fn init(db: &Connection) -> Result<()> {
             PRIMARY KEY(work_topic,task), UNIQUE(namespace,key)
          ) WITHOUT ROWID;",
     )?;
+    // A recovered completion may settle an outstanding signal before
+    // startup loads the current profiles, even after hooks were disabled.
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM bridge_signals)", [], |row| {
+        row.get(0)
+    })? {
+        enable_signal_cleanup(db)?;
+    }
+    Ok(())
+}
+
+fn enable_signal_cleanup(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TEMP TRIGGER IF NOT EXISTS bridge_signal_cleanup AFTER UPDATE OF state ON leases
+        WHEN NEW.state IN ('done','dead') OR (NEW.state='retry' AND NEW.deferred=0)
+        BEGIN DELETE FROM bridge_signals WHERE work_offset=NEW.offset AND work_group=NEW.name; END;")?;
     Ok(())
 }
 

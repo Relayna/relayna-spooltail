@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.5.0
+
+- [Wake deferred SDK jobs](docs/clients.md#signed-job-wake-ups) with a signed hint. The broker remembers delivery IDs and advances the next poll under a new lease.
+- Set concurrent lease, rolling claim and webhook limits per service. [Monitor Bridge operations](docs/dashboard.md#monitor-bridge-services) without publishing provider handles or checkpoint values.
+- [Back up the volume](docs/deployment.md#upgrade-to-050) before upgrading. Chart 0.6.0 selects broker 0.5.0. Profiles and wake endpoints are disabled by default.
+
 ### 0.4.0
 
 - [Commit private Bridge state](docs/clients.md#atomic-bridge-transitions) with a counted deferral, progress event or terminal settlement. Exact retries recover their original receipts.

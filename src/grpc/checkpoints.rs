@@ -34,6 +34,10 @@ impl Credentials {
         Ok(Self(entries))
     }
 
+    pub(super) fn contains(&self, namespace: &str) -> bool {
+        self.0.contains_key(namespace)
+    }
+
     pub(super) fn enabled(&self) -> bool {
         !self.0.is_empty()
     }

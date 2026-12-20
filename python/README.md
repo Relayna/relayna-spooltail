@@ -2,6 +2,8 @@
 
 This async gRPC client supports Python 3.11 and later.
 
+The 0.5.0 client adds [signed job wake-ups](../docs/clients.md#signed-job-wake-ups) with `bridge_wake_request` and discovers whether the broker has service profiles and webhook wake-ups enabled.
+
 The 0.4.0 client adds [atomic checkpoint operations and effect reservations](../docs/clients.md#atomic-bridge-transitions) to the TLS checkpoint store.
 
 The 0.3.0 client adds `SpooltailCheckpointStore` for Relayna Bridge, `get_capabilities()` for discovery and `publish_progress(lease, status_topic, event)` for lease-checked updates. Follow the [TLS and checkpoint setup](../docs/clients.md#private-bridge-checkpoints) with the matching broker.

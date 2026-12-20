@@ -12,8 +12,10 @@
         <small>{num(wait.deferrals)} {wait.deferrals === 1 ? "deferral" : "deferrals"}</small>
       </div>
       <div class="identity">
-        <strong>{wait.wake_on_control ? "Feedback or cancellation" : "Timer only"}</strong>
-        <small>{wait.wake_on_control ? "Fallback" : "Eligible"} · {date(wait.eligible_at_ms)}</small>
+        <strong>{wait.wake_on_webhook
+          ? (wait.wake_on_control ? "Webhook, feedback or cancellation" : "Provider webhook")
+          : (wait.wake_on_control ? "Feedback or cancellation" : "Timer only")}</strong>
+        <small>{wait.wake_on_control || wait.wake_on_webhook ? "Fallback" : "Eligible"} · {date(wait.eligible_at_ms)}</small>
       </div>
     </div>
   {/each}

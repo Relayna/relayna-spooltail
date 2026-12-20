@@ -547,3 +547,9 @@ dialog:has(.dead-content) > .row { z-index: 1; border-bottom: 1px solid var(--su
   td .wait-link { grid-column: 2; margin-top: 0; }
   .timeline .row { flex-wrap: wrap; }
 }
+
+.bridge .listing { flex-wrap: wrap; gap: 4px 16px; }
+.bridge .listing:not(:first-child) { border-top: 1px solid var(--stroke); }
+.bridge .identity { min-width: 0; }
+.bridge .wait-link { margin: 0; font-size: inherit; font-weight: 620; }
+#browser .bridge { margin-bottom: 16px; }

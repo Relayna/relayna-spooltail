@@ -1,4 +1,5 @@
 <script>
+  import Bridge from "./Bridge.svelte";
   import Badge from "./ui/Badge.svelte";
   import Button from "./ui/Button.svelte";
   import Card from "./ui/Card.svelte";
@@ -30,6 +31,9 @@
       <Partitions {data} bind:topic/>
     {/if}
   {/if}
+  {#if view.task && data?.bridge?.items?.length}
+    <Bridge bridge={data.bridge} detail />
+  {/if}
   <Card size="flush">
     <div class="row listing">
       <h2 id="list-title">{view.task ? "Timeline · " + view.task : activityTitles[activity] ?? listTitles[view.page]}</h2>
@@ -47,7 +51,7 @@
       </a>
     {/if}
     {#if activity === "waiting"}
-      <p class="activity-hint">These tasks were deferred by a worker. Feedback or cancellation can wake them early unless they’re marked “Timer only”.</p>
+      <p class="activity-hint">These tasks were deferred by a worker. Each delivery shows which events can wake it before its fallback timer.</p>
     {:else if activity === "feedback" || activity === "cancel"}
       <p class="activity-hint">{activity === "feedback" ? "Events on .feedback topics. Receipt does not confirm that a worker applied the input." : "Events on .cancel topics. Check the task timeline for the outcome."}</p>
     {/if}

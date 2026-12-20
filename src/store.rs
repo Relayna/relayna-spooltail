@@ -47,6 +47,8 @@ pub enum Problem {
     Capacity,
     #[error("service pending publish quota reached")]
     ServiceQuota,
+    #[error("Bridge webhook rate limit reached")]
+    BridgeQuota,
     #[error("resource not found")]
     Missing,
 }
@@ -236,6 +238,7 @@ pub struct Store {
     pub(crate) packed: Manifest,
     pub(crate) space: Space,
     pub(crate) audit_only: BTreeSet<String>,
+    pub(crate) profiles: crate::bridge::Profiles,
     pub(crate) work: WorkPolicy,
     journals: BTreeMap<u32, Partition>,
     service_partitions: BTreeMap<String, Vec<u32>>,
@@ -446,7 +449,6 @@ impl Store {
         let mut db = Connection::open(dir.join("index.sqlite"))?;
         db.execute_batch(SCHEMA)?;
         crate::feedback::init(&db)?;
-        crate::bridge::init(&db)?;
         let enabled = partition_index::enabled(&db)?;
         let want_split = match requested {
             None => enabled,
@@ -459,6 +461,7 @@ impl Store {
             db.pragma_update(None, "temp_store", "MEMORY")?;
         }
         migrate(&db)?;
+        crate::bridge::init(&db)?;
         retention::init(&db)?;
         let packed = packing::init(&db)?;
         let audit_only = retire::init(&db)?;
@@ -523,6 +526,7 @@ impl Store {
             packed,
             space: Space::default(),
             audit_only,
+            profiles: Default::default(),
             work: WorkPolicy::default(),
             _lock: lock,
             journals,
@@ -1073,7 +1077,13 @@ impl Store {
             // If both topics match, two offsets just became eligible for
             // that group. Grant a separate notification for each.
             if let Some(lease) = frame.completion.as_ref().or(frame.progress.as_ref()) {
-                self.claim_waiters.appended(&lease.topic, partition);
+                if frame.completion.is_some()
+                    && self.profiles.queue(&lease.topic, &lease.group).is_some()
+                {
+                    self.claim_waiters.wake(&lease.topic);
+                } else {
+                    self.claim_waiters.appended(&lease.topic, partition);
+                }
             }
         }
         self.live
