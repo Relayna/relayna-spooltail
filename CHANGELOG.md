@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.3.0
+
+- Store [private Bridge checkpoints](docs/clients.md#private-bridge-checkpoints) over TLS in authenticated namespaces. Pass `SpooltailCheckpointStore` to Relayna SDK 1.19.0 for jobs, external effects, streams or MCP task ownership.
+- Discover broker features with `GetCapabilities`. Publish nonterminal updates with `PublishProgress` to reject stale worker generations without settling the lease.
+- [Back up the volume](docs/deployment.md#upgrade-to-030) before starting 0.3.0. The broker adds a coordinator table. Chart 0.4.0 supports an optional existing Secret for checkpoint credentials and TLS.
+
 ## 0.2.0 - 2026-12-19
 
 - Compare queue backlogs, storage utilization and partition shares in the redesigned [operator dashboard](docs/dashboard.md). Filter queues, task events, dead letters and consumer assignments. The broker serves the compiled Svelte UI without a JavaScript runtime.

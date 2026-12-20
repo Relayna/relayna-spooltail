@@ -84,6 +84,8 @@ class HelmDeployment(unittest.TestCase):
     def test_defaults_and_retention_upgrade(self):
         pvc, pod, env = self.render()
         self.assertNotIn("SPOOLTAIL_DASHBOARD", env)
+        self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "off")
+        self.assertNotIn("SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE", env)
         self.assertNotIn("nodeSelector", pod)
         self.assertEqual(pvc["metadata"], {"name": "broker-data"})
         self.assertEqual(
@@ -138,8 +140,28 @@ class HelmDeployment(unittest.TestCase):
         self.assertEqual(env["SPOOLTAIL_DASHBOARD"], "1")
         self.assertEqual(pod["containers"][0]["startupProbe"]["failureThreshold"], 400)
 
+    def test_bridge_secret_enables_tls_and_mounts_only_required_files(self):
+        result = template("--set-string", "bridgeSecretName=bridge-credentials")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deployment = next(obj for obj in yaml.safe_load_all(result.stdout) if obj["kind"] == "Deployment")
+        pod = deployment["spec"]["template"]["spec"]
+        [broker] = pod["containers"]
+        env = {item["name"]: item["value"] for item in broker["env"]}
+        self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "on")
+        mount = next(v for v in broker["volumeMounts"] if v["name"] == "bridge")
+        self.assertTrue(mount["readOnly"])
+        secret = next(v["secret"] for v in pod["volumes"] if v["name"] == "bridge")
+        self.assertEqual(secret["secretName"], "bridge-credentials")
+        self.assertEqual(secret["defaultMode"], 0o440)
+        files = {"TLS_CERT": "tls.crt", "TLS_KEY": "tls.key", "CHECKPOINT_KEYS_FILE": "checkpoints.json"}
+        self.assertEqual({item["key"]: item["path"] for item in secret["items"]},
+                         {name: name for name in files.values()})
+        for variable, name in files.items():
+            self.assertEqual(env["SPOOLTAIL_GRPC_" + variable], mount["mountPath"] + "/" + name)
+
     def test_invalid_values_fail_closed(self):
         for flag, value in [
+            ("--set-string", "bridgeSecretName=wrong/name"),
             ("--set-string", "dashboard.enabled=false"),
             ("--set-string", "persistence.keep=false"),
             ("--set-string", "persistence.existingClaim=wrong/name"),
