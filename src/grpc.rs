@@ -923,10 +923,18 @@ impl Listener {
                 crate::bridge::Profiles::load(Path::new(&file), |ns| credentials.contains(ns))?;
             broker.run(move |s| s.configure_profiles(profiles)).await?;
         }
-        let server = builder.add_service(tonic::service::interceptor::InterceptedService::new(
-            service(broker, credentials),
-            move |request| access.intercept(request),
-        ));
+        let metrics = broker.telemetry.clone();
+        let routes =
+            tonic::service::Routes::new(tonic::service::interceptor::InterceptedService::new(
+                service(broker, credentials),
+                move |request| access.intercept(request),
+            ))
+            .into_axum_router()
+            .layer(axum::middleware::from_fn_with_state(
+                (metrics, true),
+                crate::telemetry::observe,
+            ));
+        let server = builder.add_routes(routes.into());
         let listener = TcpListener::bind(addr)
             .await
             .context("bind gRPC TCP listener")?;
@@ -937,14 +945,17 @@ impl Listener {
         }))
     }
 
-    pub async fn serve(self) -> Result<()> {
+    pub async fn serve(self, stop: tokio_util::sync::CancellationToken) -> Result<()> {
         let scheme = if self.tls { "https" } else { "http" };
         println!(
             "gRPC listening on {scheme}://{}",
             self.listener.local_addr()?
         );
         self.server
-            .serve_with_incoming(TcpIncoming::from(self.listener).with_nodelay(Some(true)))
+            .serve_with_incoming_shutdown(
+                TcpIncoming::from(self.listener).with_nodelay(Some(true)),
+                stop.cancelled_owned(),
+            )
             .await
             .context("serve gRPC")
     }

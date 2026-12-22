@@ -189,7 +189,9 @@ fn work_groups(s: &Store) -> Result<BTreeSet<(String, String)>> {
 
 // Collect each depth once so a page's counts and the all-queue denominator
 // agree even when work is being claimed or settled during a refresh.
-async fn queue_stats(b: &Broker) -> Result<Vec<((String, String), crate::work::WorkStats)>> {
+pub(crate) async fn queue_stats(
+    b: &Broker,
+) -> Result<Vec<((String, String), crate::work::WorkStats)>> {
     let groups = b.run(|s| work_groups(s)).await?;
     let mut rows = Vec::with_capacity(groups.len());
     for (topic, group) in groups {
@@ -556,6 +558,31 @@ fn assignment_batch(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(groups)
+}
+
+// Keep scrape labels independent of client-provided group and partition counts.
+pub(crate) async fn stream_totals(b: &Broker) -> Result<(u64, u64)> {
+    let mut cursor = AssignmentKey::default();
+    let mut total = 0;
+    let mut gaps = 0;
+    loop {
+        let rows = b
+            .run(move |s| assignment_batch(s, &Page::default(), cursor))
+            .await?;
+        let Some((last, _)) = rows.last() else {
+            return Ok((total, gaps));
+        };
+        cursor = last.clone();
+        for ((topic, group, id), _) in rows {
+            if let Some(lag) = b
+                .run(move |s| current_lag(s, &topic, &group, u32::try_from(id).ok()))
+                .await?
+            {
+                total += lag.lag;
+                gaps += u64::from(lag.retention_gap);
+            }
+        }
+    }
 }
 
 async fn consumers(State(b): State<Broker>, Query(q): Query<Page>) -> Reply {

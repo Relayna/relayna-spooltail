@@ -1,0 +1,31 @@
+groups:
+  - name: spooltail
+    rules:
+      - alert: SpooltailScrapeFailed
+        expr: up{job="spooltail"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Spooltail scrape failed on {{ $labels.instance }}'
+          description: 'Check the gateway, scrape duration, operator credentials and broker readiness.'
+      - alert: SpooltailLowDiskHeadroom
+        expr: (spooltail_disk_free_bytes - spooltail_disk_reserve_bytes) / spooltail_disk_total_bytes < 0.10
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Less than 10% of disk space above reserve on {{ $labels.instance }}'
+          description: 'Expand the volume or reclaim space before claims and appends stop.'
+      - alert: SpooltailStreamGap
+        expr: spooltail_stream_retention_gaps > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'A reader has fallen behind retention on {{ $labels.instance }}'
+          description: 'Check Consumers and recover the missing range before advancing its checkpoint.'
+      - alert: SpooltailUnknownOutcome
+        expr: spooltail_bridge_unknown_outcomes > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Bridge needs provider reconciliation on {{ $labels.instance }}'
+          description: 'Check Bridge services and confirm the original provider request before retrying.'

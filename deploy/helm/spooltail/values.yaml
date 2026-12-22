@@ -33,3 +33,10 @@ dashboard:
 startupFailureThreshold: 120
 nodeSelector: {}
 resources: {}
+
+# Kubernetes allows another ten seconds for trace export and process teardown.
+drainSeconds: 20
+diskReserveBytes: "0"
+requestLog: false
+# Full HTTP/protobuf URL of a trusted collector, including /v1/traces.
+tracesEndpoint: ""

@@ -21,6 +21,7 @@ mod space;
 mod store;
 mod stream_members;
 mod subscriptions;
+mod telemetry;
 mod websocket;
 mod work;
 
@@ -53,6 +54,9 @@ use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone)]
 struct Broker {
+    telemetry: Arc<telemetry::Telemetry>,
+    stop: tokio_util::sync::CancellationToken,
+    sockets: tokio_util::task::TaskTracker,
     store: Arc<Mutex<Store>>,
     history_reader: Arc<tokio::sync::Semaphore>,
 }
@@ -60,6 +64,9 @@ struct Broker {
 impl Broker {
     fn new(store: Store) -> Self {
         Self {
+            telemetry: Arc::default(),
+            stop: Default::default(),
+            sockets: Default::default(),
             store: Arc::new(Mutex::new(store)),
             history_reader: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -367,6 +374,7 @@ fn feed(b: Broker, topic: String, task: String, after: Option<String>) -> Feed {
         yield Delivery::new("ready", &json!({}));
         let Some((channel, mut receiver)) = live else { return; };
         loop {
+            if b.stop.is_cancelled() { return; }
             if replay {
                 let scope = (topic.clone(), task.clone());
                 let page = match b.history_page(move |s| s.page(&scope.0, &scope.1, position)).await {
@@ -384,7 +392,11 @@ fn feed(b: Broker, topic: String, task: String, after: Option<String>) -> Feed {
                 }
                 if replay { continue; }
             }
-            match receiver.recv().await {
+            let notice = tokio::select! {
+                _ = b.stop.cancelled() => return,
+                notice = receiver.recv() => notice,
+            };
+            match notice {
                 Ok((offset, _)) if offset <= position => continue,
                 Ok((offset, delivery)) if channel.can_deliver_after(position) => {
                     position = offset;
@@ -822,6 +834,9 @@ Environment
   SPOOLTAIL_GRPC_TLS_KEY     PEM private key
   SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE  Private checkpoint namespace tokens (TLS only)
   SPOOLTAIL_BRIDGE_PROFILES_FILE  Optional service limits, dashboard data and signed wake hooks
+  SPOOLTAIL_DRAIN_SECS       Shutdown grace period in seconds (default 20)
+  SPOOLTAIL_REQUEST_LOG      Set to 1 for redacted JSON request logs
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT  Optional HTTP/protobuf trace endpoint
   SPOOLTAIL_DASHBOARD        Set to 1 to serve /dashboard/ for trusted operators
   SPOOLTAIL_WAKE_DEFERRED    Set to 1 to wake deferred .tasks on .feedback or .cancel
 
@@ -899,7 +914,19 @@ async fn main() -> Result<()> {
         operations::init(&mut store)?;
     }
     let recovered = store.recovered_frames;
-    let broker = Broker::new(store);
+    let broker = Broker {
+        telemetry: Arc::new(telemetry::Telemetry::from_env()?),
+        ..Broker::new(store)
+    };
+    let grace = match std::env::var("SPOOLTAIL_DRAIN_SECS") {
+        Ok(value) => value.parse().context("invalid SPOOLTAIL_DRAIN_SECS")?,
+        Err(std::env::VarError::NotPresent) => 20,
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        (1..=3600).contains(&grace),
+        "SPOOLTAIL_DRAIN_SECS must be 1..=3600"
+    );
     if !retention_topics.is_empty() {
         tokio::spawn(retention::run(broker.clone(), retention_topics));
     }
@@ -983,6 +1010,7 @@ async fn main() -> Result<()> {
         .route("/partitions/{id}", put(ensure_partition))
         .route("/tasks/{task}/partition", get(task_partition))
         .route("/tasks/{task}/move", post(move_task))
+        .route("/metrics", get(telemetry::metrics))
         .route("/stats", get(stats))
         .route("/ws", get(websocket::upgrade));
     let app = if dashboard {
@@ -1010,7 +1038,13 @@ async fn main() -> Result<()> {
             http_errors::normalize_rejection,
         ))
         .layer(DefaultBodyLimit::max(1024 * 1024))
-        .with_state(broker);
+        .layer(axum::middleware::from_fn_with_state(
+            (broker.telemetry.clone(), false),
+            telemetry::observe,
+        ))
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(telemetry::ready))
+        .with_state(broker.clone());
     #[cfg(all(feature = "bench-transports", unix))]
     if let Ok(path) = std::env::var("SPOOLTAIL_BENCH_UNIX") {
         let listener =
@@ -1027,17 +1061,53 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("bind broker listener")?;
+    #[cfg(unix)]
+    let shutdown = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            std::io::Result::Ok(())
+        }
+    };
+    #[cfg(not(unix))]
+    let shutdown = tokio::signal::ctrl_c();
     println!(
         "Listening {} recovered_frames={recovered}",
         listener.local_addr()?
     );
-    let http = async { axum::serve(listener, app).await.context("serve HTTP") };
-    if let Some(grpc) = grpc_listener {
-        tokio::try_join!(http, grpc.serve())?;
-    } else {
-        http.await?;
+    let stop = broker.stop.clone();
+    let http = async {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .await
+            .context("serve HTTP")
+    };
+    let servers = async {
+        if let Some(grpc) = grpc_listener {
+            tokio::try_join!(http, grpc.serve(stop.clone()))?;
+        } else {
+            http.await?;
+        }
+        // Upgrades run outside Axum's connection lifetime.
+        broker.sockets.close();
+        broker.sockets.wait().await;
+        Ok(())
+    };
+    tokio::pin!(servers);
+    tokio::select! {
+        result = &mut servers => return result,
+        result = shutdown => result?,
     }
-    Ok(())
+    stop.cancel();
+    eprintln!("Draining broker for up to {grace}s");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(grace), servers).await;
+    broker.telemetry.flush().await;
+    result.context("broker drain deadline exceeded")?
 }
 
 #[cfg(test)]

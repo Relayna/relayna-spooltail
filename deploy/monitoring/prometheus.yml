@@ -1,0 +1,15 @@
+# Replace the gateway and CA with your own. Restrict the gateway to GET /metrics.
+scrape_configs:
+  - job_name: spooltail
+    scheme: https
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    follow_redirects: false
+    tls_config:
+      ca_file: /etc/prometheus/spooltail/ca.pem
+      cert_file: /etc/prometheus/spooltail/client.pem
+      key_file: /etc/prometheus/spooltail/client.key
+    static_configs:
+      - targets: [spooltail-metrics.internal:443]
+rule_files:
+  - spooltail.rules.yml

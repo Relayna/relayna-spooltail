@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 - 2026-12-23
+
+Operators can [monitor and drain Spooltail](docs/operations.md) without enabling the dashboard. The broker, CLI, Python packages and Helm chart move to 1.1.0. The 1.0.0 wire contract and volume format are unchanged.
+
+- Scrape operator-protected Prometheus metrics, import a Grafana dashboard and set alerts for disk headroom, stream gaps and unknown Bridge outcomes. Opt into batched OpenTelemetry traces and redacted request logs.
+- Probe public, empty `/livez` and `/readyz` responses. SIGINT and SIGTERM drain in-flight calls, stop new claims and close subscriptions.
+- [Upgrade the chart and broker together](docs/deployment.md#upgrade-to-110) for the new probes. A production values file requires broker credentials and retains the data PVC.
+
 ## 1.0.0 - 2026-12-20
 
 Spooltail can now keep Relayna SDK 1.19.0 Bridge state on the same volume as work and event history. A worker can recover a provider job after a restart without a separate Redis checkpoint store. [Try the recovery walkthrough](docs/bridge.md).

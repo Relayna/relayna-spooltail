@@ -2,7 +2,7 @@
 
 Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below are relative to the HTTP listener. Send JSON bodies with `Content-Type: application/json`. For the gRPC contract and cursor formats, see [Connect clients](clients.md#enable-grpc).
 
-With [broker access enabled](recovery.md#isolate-a-tenant), send the operator key as `Authorization: Bearer <key>` for HTTP, SSE and WebSocket upgrades. Missing, invalid or repeated credentials return HTTP 401. The signed wake route uses its own service secret. Keep HTTP behind a TLS gateway or on loopback.
+With [broker access enabled](recovery.md#isolate-a-tenant), send the operator key as `Authorization: Bearer <key>` for HTTP, SSE and WebSocket upgrades. Missing, invalid or repeated credentials return HTTP 401. The signed wake route uses its own service secret. The [empty health probes](operations.md) are public. Keep HTTP behind a TLS gateway or on loopback.
 
 ## Queue registration
 
@@ -12,6 +12,9 @@ The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restri
 
 | Method and path | Behavior |
 | --- | --- |
+| `GET /livez` | Public process liveness. |
+| `GET /readyz` | Public write readiness. Returns 503 when unavailable. |
+| `GET /metrics` | [Prometheus metrics](operations.md#configure-monitoring) under the operator policy. |
 | `POST /replicas` | [Create a full snapshot](recovery.md#create-an-online-replica) under the configured replica root. Returns `snapshot` and `sha256`. Retry HTTP 409 when the writer is idle. |
 | `POST /bridge/v1/wake/{service}` | [Send a signed poll hint](clients.md#signed-job-wake-ups) to a configured service. Disabled by default. |
 | `GET /queues` | Discover up to 24 queue summaries, total depth, storage capacity, scope and broker version. Pass the opaque `next` cursor as `after`. |

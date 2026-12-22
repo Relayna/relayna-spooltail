@@ -1,0 +1,15 @@
+# Fresh single-writer installation. Supply bridgeSecretName at install time.
+# Keep the service private. Put HTTP behind an authenticated TLS gateway.
+image:
+  repository: ghcr.io/relayna/relayna-spooltail
+brokerAccess: true
+persistence:
+  keep: true
+  size: 32Gi
+diskReserveBytes: "1073741824"
+drainSeconds: 45
+requestLog: true
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi

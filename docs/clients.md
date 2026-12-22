@@ -4,7 +4,7 @@ Run commands from the repository root. The [local walkthrough](quickstart.md) st
 
 ## Python client
 
-For 1.0.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
+For 1.1.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
 
 ## Authenticate a service
 

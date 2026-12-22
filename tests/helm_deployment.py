@@ -70,10 +70,11 @@ class HelmDeployment(unittest.TestCase):
             {p["name"]: p["containerPort"] for p in broker["ports"]}, ports
         )
         self.assertEqual(
-            broker["readinessProbe"]["httpGet"], {"path": "/partitions", "port": "http"}
+            broker["readinessProbe"]["httpGet"], {"path": "/readyz", "port": "http"}
         )
-        for probe in ["startupProbe", "livenessProbe"]:
-            self.assertEqual(broker[probe]["tcpSocket"]["port"], "grpc")
+        self.assertEqual(broker["startupProbe"]["tcpSocket"]["port"], "grpc")
+        self.assertEqual(broker["livenessProbe"]["httpGet"], {"path": "/livez", "port": "http"})
+        self.assertEqual(pod["terminationGracePeriodSeconds"], int(env["SPOOLTAIL_DRAIN_SECS"]) + 10)
         startup = broker["startupProbe"]
         self.assertGreater(
             deployment["progressDeadlineSeconds"],
@@ -180,8 +181,7 @@ class HelmDeployment(unittest.TestCase):
         self.assertEqual(env["SPOOLTAIL_ACCESS_FILE"], "/etc/spooltail/bridge/access.json")
         self.assertEqual(env["SPOOLTAIL_REPLICA_DIR"], "/replicas")
         self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "on")
-        self.assertEqual(broker["readinessProbe"]["tcpSocket"]["port"], "grpc")
-        self.assertNotIn("httpGet", broker["readinessProbe"])
+        self.assertEqual(broker["readinessProbe"]["httpGet"], {"path": "/readyz", "port": "http"})
         self.assertIn({"name": "replicas", "mountPath": "/replicas"}, broker["volumeMounts"])
         volumes = {v["name"]: v for v in pod["volumes"]}
         self.assertEqual(volumes["replicas"]["persistentVolumeClaim"]["claimName"], "snapshots")
@@ -190,11 +190,36 @@ class HelmDeployment(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("separate", result.stderr)
 
+    def test_production_profile_requires_credentials_and_preserves_data(self):
+        profile = ("-f", CHART / "values-production.yaml")
+        self.assertNotEqual(template(*profile).returncode, 0)
+        endpoint = "http://localhost:4318/v1/traces"
+        result = template(*profile, "--set", "bridgeSecretName=keys,tracesEndpoint=" + endpoint)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docs = {obj["kind"]: obj for obj in yaml.safe_load_all(result.stdout)}
+        pod = docs["Deployment"]["spec"]["template"]["spec"]
+        [broker] = pod["containers"]
+        env = {item["name"]: item["value"] for item in broker["env"]}
+        self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "on")
+        self.assertIn("SPOOLTAIL_ACCESS_FILE", env)
+        self.assertEqual(env["SPOOLTAIL_DISK_RESERVE_BYTES"], "1073741824")
+        self.assertEqual(env["SPOOLTAIL_REQUEST_LOG"], "1")
+        self.assertEqual(env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], endpoint)
+        self.assertEqual(pod["terminationGracePeriodSeconds"], 55)
+        self.assertEqual(env["SPOOLTAIL_DRAIN_SECS"], "45")
+        self.assertIn("requests", broker["resources"])
+        annotations = docs["PersistentVolumeClaim"]["metadata"]["annotations"]
+        self.assertEqual(annotations["helm.sh/resource-policy"], "keep")
+
     def test_invalid_values_fail_closed(self):
         for flag, value in [
             ("--set-string", "bridgeSecretName=wrong/name"),
             ("--set", "bridgeProfiles=true"),
             ("--set", "brokerAccess=true"),
+            ("--set", "drainSeconds=0"),
+            ("--set", "drainSeconds=3601"),
+            ("--set-string", "diskReserveBytes=-1"),
+            ("--set-string", "tracesEndpoint=invalid"),
             ("--set-string", "replicaClaim=snapshots"),
             ("--set-string", "dashboard.enabled=false"),
             ("--set-string", "persistence.keep=false"),
