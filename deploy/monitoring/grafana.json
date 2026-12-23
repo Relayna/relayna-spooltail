@@ -286,6 +286,67 @@
           "expr": "spooltail_bridge_unknown_outcomes"
         }
       ]
+    },
+    {
+      "type": "timeseries",
+      "id": 9,
+      "title": "Admission headroom and 24-hour forecast",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}} available",
+          "expr": "spooltail_admission_available_bytes"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "{{instance}} forecast",
+          "expr": "predict_linear(spooltail_admission_available_bytes[6h], 86400)"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 10,
+      "title": "Reusable coordinator storage",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}} reusable",
+          "expr": "spooltail_coordinator_reusable_bytes"
+        }
+      ]
     }
   ]
 }

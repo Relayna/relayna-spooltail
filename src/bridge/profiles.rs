@@ -135,6 +135,9 @@ impl Profile {
 
 impl Store {
     pub fn configure_profiles(&mut self, profiles: Profiles) -> Result<()> {
+        for (service, profile) in &profiles.0 {
+            crate::lifecycle::check_group(&self.db, &format!("{service}.tasks"), &profile.group)?;
+        }
         self.db.execute_batch("CREATE INDEX IF NOT EXISTS bridge_active ON leases(topic,name,visible_at) WHERE state='pending';")?;
         if profiles.has_hooks() {
             super::enable_signal_cleanup(&self.db)?;

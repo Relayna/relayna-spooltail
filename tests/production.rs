@@ -321,6 +321,7 @@ fn exercise_drain(finish: bool) -> Result<()> {
 fn reject_invalid_operations_settings() -> Result<()> {
     let dir = tempfile::tempdir()?;
     for (key, value) in [
+        ("SPOOLTAIL_DISK_LIMIT_BYTES", "-1"),
         ("SPOOLTAIL_REQUEST_LOG", "yes"),
         ("SPOOLTAIL_DRAIN_SECS", "0"),
         ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "file:///tmp/traces"),
@@ -328,5 +329,57 @@ fn reject_invalid_operations_settings() -> Result<()> {
         let output = command(dir.path()).env(key, value).output()?;
         assert!(!output.status.success() && output.stdout.is_empty());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn volume_limit_blocks_new_work_and_retention_survives_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = r#"{"jobs":{"hot_for":"1h","retain_for":"1d","work_groups":["a"]}}"#;
+    let bad = command(dir.path())
+        .env("SPOOLTAIL_RETENTION", rules)
+        .env("SPOOLTAIL_RETIRE_AUDIT_TOPICS", r#"["jobs"]"#)
+        .output()?;
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("cannot use work_groups"));
+    let (mut broker, url, _) = Process::start(
+        command(dir.path())
+            .env("SPOOLTAIL_RETENTION", rules)
+            .env("SPOOLTAIL_DISK_LIMIT_BYTES", "1"),
+    )?;
+    let client = Client::new();
+    let response = client.get(format!("{url}/readyz")).send().await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let metrics = client
+        .get(format!("{url}/metrics"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(metrics.contains("spooltail_admission_available_bytes 0"));
+    assert!(metrics.contains("spooltail_disk_limit_bytes 1"));
+    assert!(metrics.contains("spooltail_coordinator_reusable_bytes "));
+    let response = client
+        .post(format!("{url}/topics/jobs/records"))
+        .header("content-type", "application/json")
+        .body(r#"{"task_id":"t","event_id":"e"}"#)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    broker.stop("-TERM").await?;
+
+    let (mut broker, url, _) = Process::start(&mut command(dir.path()))?;
+    let response = client
+        .put(format!("{url}/topics/jobs/work/other"))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    client
+        .put(format!("{url}/topics/jobs/work/a"))
+        .send()
+        .await?
+        .error_for_status()?;
+    broker.stop("-TERM").await?;
     Ok(())
 }

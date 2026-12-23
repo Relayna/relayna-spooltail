@@ -816,6 +816,9 @@ impl Spooltail for Api {
             archive_pending_records: stats.archive_pending_records,
             retired_segments: stats.retired_segments,
             packing_space_pauses: stats.packing_space_pauses,
+            disk_limit_bytes: stats.disk_limit_bytes,
+            admission_available_bytes: stats.admission_available_bytes,
+            coordinator_reusable_bytes: stats.coordinator_reusable_bytes,
         }))
     }
 

@@ -1,14 +1,18 @@
 # Monitor and drain a broker
 
-Spooltail 1.1.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
+Spooltail 1.2.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
 
 | Request | Success | What to do on failure |
 | --- | --- | --- |
 | `GET /livez` | HTTP 200 when the HTTP server responds. Independent of storage. | Check process health and connectivity. |
-| `GET /readyz` | HTTP 200 after recovery while the coordinator accepts writes and the configured disk reserve permits admission. | On 503 check for shutdown, low free space or an uncertain write requiring recovery. A busy coordinator can delay the probe. |
+| `GET /readyz` | HTTP 200 after recovery while the coordinator accepts writes and the configured disk budget permits admission. | On 503 check for shutdown, low free space or an uncertain write requiring recovery. A busy coordinator can delay the probe. |
 | `GET /metrics` | HTTP 200 with Prometheus text. Requires an operator key when access is enabled. | Check authorization, broker storage and scrape duration. An overlapping scrape returns 503. |
 
-Readiness is a check of current broker state, without a test write. With a zero disk reserve, disk admission checks are disabled. With a nonzero reserve, low space can remove the single pod from Service endpoints, including routes for settlement. Alert early and expand the volume promptly. An authorized direct connection to the pod can still settle existing work while space lasts. Use liveness alone for automatic restarts.
+Readiness is a check of current broker state, without a test write. When the disk reserve and usage limit are both zero, disk admission checks are disabled. With either enabled, low headroom can remove the single pod from Service endpoints, including routes for settlement. Alert early and expand the volume promptly. An authorized direct connection to the pod can still settle existing work while space lasts. Use liveness alone for automatic restarts.
+
+## Forecast disk pressure
+
+The Grafana dashboard shows current headroom and a 24-hour projection. The example Prometheus rule uses `predict_linear(spooltail_admission_available_bytes[6h], 86400) < 0` for 30 minutes. Check recent traffic, packing, stalled groups and dead letters before acting on the trend. A burst or a recent disk resize can distort it. The critical alert fires when less than 64 KiB remains for a minute. Check `spooltail_disk_limit_bytes` before expanding the PVC. A fixed limit still applies after expansion. Reusable SQLite pages appear separately as `spooltail_coordinator_reusable_bytes`.
 
 ## Smoke test
 

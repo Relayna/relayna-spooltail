@@ -221,7 +221,11 @@ async def exercise(directory):
         assert await client.next("status", "audit") == latest
         await client.commit("status", "audit", status_offset)
         assert await client.next("status", "audit") is None
-        assert (await client.stats()).payload_reads > 0
+        stats = await client.stats()
+        assert stats.payload_reads > 0
+        assert stats.disk_limit_bytes == 0
+        assert 0 < stats.admission_available_bytes <= stats.free_bytes
+        assert stats.coordinator_reusable_bytes >= 0
 
         for topic, earliest in [("status", "running"), ("empty", None)]:
             error = await expect_error(

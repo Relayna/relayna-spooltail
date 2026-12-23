@@ -37,6 +37,13 @@ resources: {}
 # Kubernetes allows another ten seconds for trace export and process teardown.
 drainSeconds: 20
 diskReserveBytes: "0"
+# Soft ceiling for total volume usage. Zero disables it.
+diskLimitBytes: "0"
+# Enable packing to reclaim expired payloads. Topic declarations persist on disk.
+packSealed: false
+packMinAgeSeconds: 3600
+retention: {}
+retireAuditTopics: []
 requestLog: false
 # Full HTTP/protobuf URL of a trusted collector, including /v1/traces.
 tracesEndpoint: ""

@@ -30,9 +30,12 @@ def query(volume, sql):
 
 async def launch(
     volume, mode, *, packing=False, paused=True, cut=None, resume=None,
-    retain_for="1h", audit_only=(), disk_reserve=0,
+    retain_for="1h", audit_only=(), disk_reserve=0, work_groups=None,
 ):
     env = {key: value for key, value in os.environ.items() if not key.startswith("SPOOLTAIL_")}
+    policy = {"hot_for": "1s", "retain_for": retain_for, "paused": paused}
+    if work_groups is not None:
+        policy["work_groups"] = work_groups
     env.update(
         SPOOLTAIL_DATA=str(volume),
         SPOOLTAIL_INDEX_MODE=mode,
@@ -43,9 +46,7 @@ async def launch(
         SPOOLTAIL_PACK_MIN_AGE_SECS="0",
         SPOOLTAIL_DISK_RESERVE_BYTES=str(disk_reserve),
         SPOOLTAIL_RETIRE_AUDIT_TOPICS=json.dumps(audit_only),
-        SPOOLTAIL_RETENTION=json.dumps(
-            {"status": {"hot_for": "1s", "retain_for": retain_for, "paused": paused}}
-        ),
+        SPOOLTAIL_RETENTION=json.dumps({"status": policy}),
     )
     if cut:
         env["SPOOLTAIL_PACK_STOP_AT"] = cut

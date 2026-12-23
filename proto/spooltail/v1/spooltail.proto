@@ -362,6 +362,9 @@ message StatsResponse {
   uint64 archive_pending_records = 7;
   uint64 retired_segments = 8;
   uint64 packing_space_pauses = 9;
+  uint64 disk_limit_bytes = 10;
+  uint64 admission_available_bytes = 11;
+  uint64 coordinator_reusable_bytes = 12;
 }
 message TaskId { string task_id = 1; }
 message Partition { uint32 id = 1; }

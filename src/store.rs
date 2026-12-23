@@ -1136,7 +1136,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    fn write_test_frame(&mut self, mut frame: Frame) -> Result<i64> {
+    pub(crate) fn write_test_frame(&mut self, mut frame: Frame) -> Result<i64> {
         let partition = self.partition_for(frame.key()?.0, None)?;
         match self.prepare_append(&mut frame, partition)? {
             Prepared::Duplicate(position) => Ok(position.offset),

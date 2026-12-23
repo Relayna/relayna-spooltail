@@ -9,23 +9,36 @@ const METADATA_ALLOWANCE: u64 = 64 * 1024;
 #[derive(Default)]
 pub(crate) struct Space {
     pub reserve: u64,
+    pub limit: u64,
     pack_bytes: u64,
     packing_space_pauses: u64,
 }
 
 impl Space {
     pub fn configure() -> Result<Self> {
-        let reserve = match std::env::var("SPOOLTAIL_DISK_RESERVE_BYTES") {
-            Ok(value) => value
-                .parse()
-                .context("SPOOLTAIL_DISK_RESERVE_BYTES must be a nonnegative integer")?,
-            Err(std::env::VarError::NotPresent) => 0,
-            Err(error) => return Err(error).context("read SPOOLTAIL_DISK_RESERVE_BYTES"),
-        };
+        fn bytes(key: &str) -> Result<u64> {
+            match std::env::var(key) {
+                Ok(value) => value
+                    .parse()
+                    .with_context(|| format!("{key} must be a nonnegative integer")),
+                Err(std::env::VarError::NotPresent) => Ok(0),
+                Err(error) => Err(error).with_context(|| format!("read {key}")),
+            }
+        }
         Ok(Self {
-            reserve,
+            limit: bytes("SPOOLTAIL_DISK_LIMIT_BYTES")?,
+            reserve: bytes("SPOOLTAIL_DISK_RESERVE_BYTES")?,
             ..Self::default()
         })
+    }
+}
+
+// The volume may be expanded while the broker is running.
+pub(crate) fn floor(total: u64, reserve: u64, limit: u64) -> u64 {
+    if limit == 0 {
+        reserve
+    } else {
+        reserve.max(total.saturating_sub(limit))
     }
 }
 
@@ -69,22 +82,37 @@ impl Store {
     }
 
     pub fn admit_disk_write(&self, body: u64, allow_reserve: bool) -> Result<u64> {
-        if self.space.reserve == 0 {
+        self.check_space(body, allow_reserve, self.space.limit)
+    }
+
+    // Packing and archiving make reclamation possible even at the admission
+    // limit. They must still respect the physical reserve.
+    pub(crate) fn admit_maintenance(&self, body: u64) -> Result<u64> {
+        self.check_space(body, false, 0)
+    }
+
+    fn check_space(&self, body: u64, allow_reserve: bool, limit: u64) -> Result<u64> {
+        if self.space.reserve == 0 && self.space.limit == 0 {
             return Ok(0);
         }
         let needed = body.saturating_add(METADATA_ALLOWANCE);
-        let floor = if allow_reserve { 0 } else { self.space.reserve };
+        let (free, total) = volume_space(self.data_dir())?;
+        let floor = if allow_reserve {
+            0
+        } else {
+            floor(total, self.space.reserve, limit)
+        };
         let threshold = floor
             .saturating_add(self.disk_reservations()?)
             .saturating_add(needed);
-        if volume_space(self.data_dir())?.0 < threshold {
+        if free < threshold {
             return Err(Problem::Capacity.into());
         }
         Ok(needed)
     }
 
     pub fn reserve_pack_space(&mut self, bytes: u64) -> Result<bool> {
-        match self.admit_disk_write(bytes, false) {
+        match self.admit_maintenance(bytes) {
             Ok(reserved) => {
                 self.space.pack_bytes = reserved;
                 Ok(true)
@@ -114,6 +142,9 @@ pub(crate) struct Stats {
     pub archive_pending_records: u64,
     pub retired_segments: u64,
     pub packing_space_pauses: u64,
+    pub disk_limit_bytes: u64,
+    pub admission_available_bytes: u64,
+    pub coordinator_reusable_bytes: u64,
 }
 
 impl Broker {
@@ -122,7 +153,7 @@ impl Broker {
     }
 
     pub(crate) async fn stats_with_volume(&self) -> Result<(Stats, u64)> {
-        let (mut stats, dir, partitions) = self
+        let (mut stats, dir, partitions, reserved) = self
             .run(|store| {
                 let pending: i64 = store.db.query_row(
                     "SELECT COALESCE(SUM((SELECT COUNT(*) FROM records AS r
@@ -132,12 +163,20 @@ impl Broker {
                     [],
                     |r| r.get(0),
                 )?;
+                let reusable: i64 = store.db.query_row(
+                    "SELECT page_size * freelist_count FROM pragma_page_size(), pragma_freelist_count()",
+                    [],
+                    |row| row.get(0),
+                )?;
                 Ok((
                     Stats {
                         payload_reads: store.payload_reads.get(),
                         recovered_frames: store.recovered_frames.try_into()?,
                         automatic_task_moves: store.automatic_moves,
                         free_bytes: 0,
+                        disk_limit_bytes: store.space.limit,
+                        admission_available_bytes: 0,
+                        coordinator_reusable_bytes: reusable.try_into()?,
                         disk_reserve_bytes: store.space.reserve,
                         raw_journal_bytes: 0,
                         packed_journal_bytes: 0,
@@ -152,12 +191,20 @@ impl Broker {
                     },
                     store.data_dir().to_owned(),
                     store.partition_ids(),
+                    store.disk_reservations()?,
                 ))
             })
             .await?;
         tokio::task::spawn_blocking(move || {
             let (free, total_bytes) = volume_space(&dir)?;
             stats.free_bytes = free;
+            stats.admission_available_bytes = free
+                .saturating_sub(floor(
+                    total_bytes,
+                    stats.disk_reserve_bytes,
+                    stats.disk_limit_bytes,
+                ))
+                .saturating_sub(reserved);
             for partition in partitions {
                 for entry in fs::read_dir(partition_dir(&dir, partition))? {
                     let entry = entry?;

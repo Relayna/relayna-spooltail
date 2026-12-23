@@ -44,7 +44,7 @@ The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restri
 | `PUT /partitions/{id}` | Ensure a partition exists. Repeating the same ID is safe. |
 | `GET /tasks/{task}/partition` | Look up a task’s current placement. |
 | `POST /tasks/{task}/move` | Supply `from_partition` and `to_partition`. Check [placement and checkpoint behavior](partitions.md#add-partitions-and-move-tasks) first. |
-| `GET /stats` | Process counters and journal storage statistics. |
+| `GET /stats` | Process counters, journal sizes, [disk admission headroom and reusable coordinator pages](storage.md#limit-disk-pressure). |
 
 The optional [dashboard API](design.md#operator-data) is available only with `SPOOLTAIL_DASHBOARD=1`.
 

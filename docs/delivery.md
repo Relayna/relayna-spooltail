@@ -17,6 +17,8 @@ A topic holds records. How you read it determines who sees each record and what 
 3. Keep the returned offset and generation. Allow time for processing and settlement. Renew before expiry if needed. A worker that loses its lease must stop. Another worker can reclaim the same offset with a new generation.
 4. Use `settle` with `ack` for work that needs no terminal event. Use `complete` to acknowledge the lease and append a terminal status together. A standalone status publish leaves the lease unsettled. For a temporary failure, retry with a delay. To [wait for user input](workers.md#wait-for-user-input), use `defer`. For an operator decision, [dead-letter the record](workers.md#inspect-and-redrive-dead-letters).
 
+On a [topic configured for work retirement](storage.md#reclaim-completed-work), use a declared group. Check the configured retry window before replaying an old publish. After its fingerprint expires the broker rejects the identity, including exact retries.
+
 Try the [lease expiry drill](workers.md#reclaim-an-expired-lease) to see a late acknowledgement rejected.
 
 **A handler can run twice.** A lease fences broker operations. It cannot undo a payment, file write or other external effect that happened before the worker crashed. Deduplicate at the destination with a stable operation ID that survives reassignment. For tasks with feedback, [seal before writing the result](workers.md#seal-feedback-before-publishing-artifacts).

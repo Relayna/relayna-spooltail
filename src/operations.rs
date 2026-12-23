@@ -170,9 +170,10 @@ fn work_groups(s: &Store) -> Result<BTreeSet<(String, String)>> {
     // Discovery of implicit groups remains opt-in. The dashboard's temporary
     // group index doesn't exist when operator metrics are disabled.
     let query = if s.activity.is_some() {
-        "SELECT topic,name FROM registered_queues UNION SELECT topic,name FROM dashboard_groups"
+        "SELECT topic,name FROM registered_queues UNION SELECT topic,name FROM delivery_groups
+         UNION SELECT topic,name FROM dashboard_groups"
     } else {
-        "SELECT topic,name FROM registered_queues"
+        "SELECT topic,name FROM registered_queues UNION SELECT topic,name FROM delivery_groups"
     };
     let mut groups =
         s.db.prepare_cached(query)?
@@ -269,9 +270,12 @@ async fn overview(State(b): State<Broker>) -> Reply {
         "groups": queues.len(), "items": queues, "queue_depth": ready + leased + delayed,
         "ready": ready, "leased": leased, "delayed": delayed
     });
-    let reserved = b.run(|s| s.disk_reservations()).await?;
     let (stats, total) = b.stats_with_volume().await?;
-    view["capacity"] = disk_capacity(stats.free_bytes, total, stats.disk_reserve_bytes, reserved);
+    let floor = crate::space::floor(total, stats.disk_reserve_bytes, stats.disk_limit_bytes);
+    view["capacity"] = json!({
+        "usable_bytes": total.saturating_sub(floor),
+        "available_bytes": stats.admission_available_bytes
+    });
     view["stats"] = json!(stats);
     Ok(Json(view))
 }
@@ -399,7 +403,7 @@ pub(crate) async fn queues(State(b): State<Broker>, Query(q): Query<Page>) -> Re
             Ok(disk_capacity(
                 free,
                 total,
-                s.space.reserve,
+                crate::space::floor(total, s.space.reserve, s.space.limit),
                 s.disk_reservations()?,
             ))
         })
