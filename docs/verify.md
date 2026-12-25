@@ -45,6 +45,10 @@ uv run --project python --locked --no-editable python tests/python_sdk_acceptanc
 
 Regenerating the Python gRPC bindings should leave `git status` empty for the `_wire` directory. The acceptance drivers create temporary data directories and start real broker processes on loopback. The gRPC and Python SDK drivers use OpenSSL to create a test identity. The SDK driver checks task completion, replay gaps, and SSE resume after restart. Use `--events 1000` for a quick HTTP acceptance run.
 
+## Durable execution
+
+Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. The [report walkthrough](execution.md) exercises the same path interactively.
+
 ## Failover and restore
 
 Run `cargo test --locked --all-features --test production ha::` for real process takeover, stale worker rejection, copy failure and rotation, and guarded restore. Run `uv run --python 3.11 --script tests/helm_deployment.py` to check the serving and offline Job manifests.

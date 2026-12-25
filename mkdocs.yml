@@ -49,6 +49,7 @@ nav:
   - Overview: index.md
   - Get started:
       - Complete and replay a task: quickstart.md
+      - Durable Python tasks: execution.md
       - Resume a Bridge job: bridge.md
       - Choose a delivery model: delivery.md
       - Connect clients: clients.md

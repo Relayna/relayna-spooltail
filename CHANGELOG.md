@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 - 2026-12-25
+
+[Run durable Python tasks](docs/execution.md) with versioned handlers, persisted step results, automatic lease renewal and capped exponential retries. The broker, CLI, Python packages and chart move to 1.4.0.
+
+- Release workers during timers, callbacks and approval waits. Enable early feedback and cancellation wakes with Helm `wakeDeferred`.
+- Reserve one external effect per task and reconcile an uncertain result using the original provider key. The broker checks that the private execution log stays unchanged across reservation.
+- [Upgrade the broker first](docs/deployment.md#upgrade-to-140). Existing v1 effects and the gRPC wire contract remain compatible.
+
 ## 1.3.0 - 2026-12-25
 
 [Recover one writer on a replicated PVC](docs/ha.md) and keep verified full copies on independent storage. HA is opt-in. The broker, CLI, Python packages and Helm chart move to 1.3.0. The client wire contract is unchanged.

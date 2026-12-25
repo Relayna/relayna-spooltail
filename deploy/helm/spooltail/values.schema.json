@@ -51,6 +51,7 @@
         "dependencies": {"dedup_for": ["work_groups"], "checkpoint_for": ["work_groups"]}
       }
     },
+    "wakeDeferred": {"type": "boolean"},
     "requestLog": {"type": "boolean"},
     "tracesEndpoint": {"type": "string", "pattern": "^$|^http://[^/ ?#@]+/[^ ?#]*$"},
     "brokerAccess": {"type": "boolean"},

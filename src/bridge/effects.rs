@@ -25,6 +25,9 @@ struct Effect {
     seal: Option<String>,
     result: Option<String>,
     failure: Option<String>,
+    // The native task SDK keeps its replay log in the same private checkpoint.
+    // Equality in validate() binds it unchanged across the dispatch reservation.
+    execution: Option<serde_json::Value>,
 }
 
 fn invalid() -> Problem {
@@ -210,4 +213,25 @@ impl Transition {
         packing::stop_at("bridge_reserved");
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn execution_log_is_bound_to_effect_reservation() -> anyhow::Result<()> {
+    let mut value = serde_json::json!({
+        "version":"1","state":"pending","revision":1,"deadline_ms":1,
+        "fingerprint":"input","operation_version":"1","request_key":"request",
+        "execution":{"steps":[{"name":"prepare","result":true}]}
+    });
+    let pending = value.to_string();
+    value["state"] = serde_json::json!("reserved");
+    value["revision"] = serde_json::json!(2);
+    Effect::parse(&value.to_string())?.validate(&pending)?;
+    value["execution"]["steps"][0]["result"] = serde_json::json!(false);
+    assert!(
+        Effect::parse(&value.to_string())?
+            .validate(&pending)
+            .is_err()
+    );
+    Ok(())
 }
