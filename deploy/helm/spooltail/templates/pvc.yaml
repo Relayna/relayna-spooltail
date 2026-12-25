@@ -1,4 +1,4 @@
-{{- if not .Values.persistence.existingClaim }}
+{{- if and (not .Values.persistence.existingClaim) (not .Values.replication.enabled) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

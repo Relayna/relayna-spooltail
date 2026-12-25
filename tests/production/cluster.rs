@@ -39,7 +39,7 @@ fn certificates(dir: &Path) -> Result<()> {
     ])?;
     fs::write(
         dir.join("ext"),
-        "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n",
+        "subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth,clientAuth\n",
     )?;
     run(&[
         "req",
@@ -111,6 +111,9 @@ async fn quorum_failover_catchup_and_isolation() -> Result<()> {
         .iter()
         .map(|s| s.local_addr().unwrap().to_string())
         .collect::<Vec<_>>();
+    // Exercise both the persisted IP format and DNS/TLS hostname path.
+    let mut peers = ports[..3].to_vec();
+    peers[1] = peers[1].replace("127.0.0.1", "localhost");
     let urls = ports[3..]
         .iter()
         .map(|p| format!("http://{p}"))
@@ -127,7 +130,7 @@ async fn quorum_failover_catchup_and_isolation() -> Result<()> {
     };
     for i in 0..3 {
         fs::write(dir.join(format!("config{i}")),json!({
-            "cluster":"blue","node":i,"peers":ports[..3],"ca":dir.join("ca.pem"),"cert":dir.join("cert"),"key":dir.join("key")
+            "cluster":"blue","node":i,"peers":peers,"ca":dir.join("ca.pem"),"cert":dir.join("cert"),"key":dir.join("key")
         }).to_string())?;
         assert!(cmd(i, "cluster-init").output()?.status.success());
     }
@@ -184,8 +187,24 @@ async fn quorum_failover_catchup_and_isolation() -> Result<()> {
     };
     let event = json!({"task_id":"task","event_id":"queued"});
     let lagging = (leader + 1) % 3;
-    nodes[lagging].0.kill()?;
-    nodes[lagging].0.wait()?;
+    // Followers must honor SIGTERM before they ever open client ports.
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &nodes[lagging].0.id().to_string()])
+            .status()?
+            .success()
+    );
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(exit) = nodes[lagging].0.try_wait().unwrap() {
+                assert!(exit.success());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert!(!cmd(lagging, "cluster-ready").output()?.status.success());
     post(leader, "records", event.clone())
         .send()
         .await?
@@ -233,16 +252,18 @@ async fn quorum_failover_catchup_and_isolation() -> Result<()> {
     timeout(Duration::from_secs(8), async {
         loop {
             let rows = status().unwrap();
-            if rows
-                .iter()
-                .all(|r| r["stamp"].is_array() && r["stamp"] == rows[leader]["stamp"])
-            {
+            if rows.iter().all(|r| {
+                r["ready"] == true && r["stamp"].is_array() && r["stamp"] == rows[leader]["stamp"]
+            }) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await?;
+    for i in 0..3 {
+        assert!(cmd(i, "cluster-ready").output()?.status.success());
+    }
     nodes[leader].0.kill()?;
     nodes[leader].0.wait()?;
     let next = serving(&client, &urls).await?;

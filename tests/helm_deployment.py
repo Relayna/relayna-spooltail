@@ -5,7 +5,9 @@
 """Test the rendered Helm deployment without cluster credentials."""
 
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -311,6 +313,132 @@ class HelmDeployment(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertNotEqual(self.ha("--set", value).returncode, 0)
         self.assertNotEqual(template("--set", "ha.operation=initialize").returncode, 0)
+
+    def replication(self, *args):
+        return template(
+            "-f", CHART / "values-production.yaml",
+            "-f", CHART / "values-replication.yaml",
+            "--set-string", "persistence.storageClassName=fast",
+            *args,
+        )
+
+    def test_replication_bootstrap_and_serving_share_the_same_slots(self):
+        specs = {}
+        for phase in ["initialize", "serve"]:
+            result = self.replication("--set", f"replication.operation={phase}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resources = {
+                (obj["kind"], obj["metadata"]["name"]): obj
+                for obj in yaml.safe_load_all(result.stdout)
+            }
+            specs[phase] = resources
+            self.assertEqual(sum(k == "PersistentVolumeClaim" for k, _ in resources), 3)
+            init = phase == "initialize"
+            if init:
+                self.assertEqual(len(resources), 9)
+            else:
+                self.assertFalse(any(k == "Job" for k, _ in resources))
+            for i in range(3):
+                name = f"broker-v{i}"
+                pvc = resources["PersistentVolumeClaim", name]
+                self.assertEqual(pvc["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")
+                self.assertEqual(pvc["spec"]["accessModes"], ["ReadWriteOncePod"])
+                self.assertEqual(pvc["spec"]["storageClassName"], "fast")
+                config = resources["ConfigMap", name]
+                self.assertTrue(config["immutable"])
+                member = json.loads(config["data"]["member.json"])
+                self.assertEqual(member["node"], i)
+                self.assertEqual(member["cluster"], "spooltail-prod")
+                self.assertEqual(member["peers"], [
+                    f"broker-v{slot}-0.broker-peers.tasks.svc.cluster.local:7480"
+                    for slot in range(3)
+                ])
+                if init:
+                    workload = resources["Job", name + "-init"]["spec"]
+                    self.assertEqual(workload["backoffLimit"], 0)
+                else:
+                    self.assertEqual(config, specs["initialize"]["ConfigMap", name])
+                    self.assertEqual(pvc, specs["initialize"]["PersistentVolumeClaim", name])
+                    workload = resources["StatefulSet", name]["spec"]
+                    self.assertEqual(workload["replicas"], 1)
+                    self.assertEqual(workload["serviceName"], "broker-peers")
+                    self.assertEqual(workload["updateStrategy"]["type"], "OnDelete")
+                pod = workload["template"]["spec"]
+                self.assertFalse(pod["automountServiceAccountToken"])
+                self.assertIn("requiredDuringSchedulingIgnoredDuringExecution",
+                              pod["affinity"]["podAntiAffinity"])
+                volumes = {v["name"]: v for v in pod["volumes"]}
+                self.assertEqual(volumes["data"]["persistentVolumeClaim"]["claimName"], name)
+                self.assertEqual(volumes["peer"]["secret"]["secretName"], f"spooltail-peer-{i}")
+                self.assertEqual(volumes["bridge"]["secret"]["secretName"], "spooltail-keys")
+                [broker] = pod["containers"]
+                env = {item["name"]: item["value"] for item in broker["env"]}
+                self.assertEqual(env["SPOOLTAIL_DATA"], "/data/broker")
+                self.assertEqual(env["SPOOLTAIL_GRPC_TLS"], "on")
+                self.assertIn("SPOOLTAIL_ACCESS_FILE", env)
+                self.assertNotIn("SPOOLTAIL_REPLICA_DIR", env)
+                self.assertEqual(broker["args"][0], "cluster-init" if init else "cluster")
+                if init:
+                    self.assertEqual(pod["restartPolicy"], "Never")
+                    self.assertNotIn("ports", broker)
+                else:
+                    self.assertNotIn("initContainers", pod)
+                    for probe in ("startupProbe", "livenessProbe"):
+                        self.assertEqual(broker[probe]["tcpSocket"]["port"], "peer")
+                    self.assertIn("cluster-ready", broker["readinessProbe"]["exec"]["command"])
+
+    def test_replication_routes_clients_and_protects_quorum(self):
+        result = self.replication("--set", "replication.clusterDomain=corp.test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        specs = {
+            (obj["kind"], obj["metadata"]["name"]): obj.get("spec", obj.get("data"))
+            for obj in yaml.safe_load_all(result.stdout)
+        }
+        peers = specs["Service", "broker-peers"]
+        self.assertEqual(peers["clusterIP"], "None")
+        self.assertTrue(peers["publishNotReadyAddresses"])
+        self.assertEqual(peers["selector"]["app.kubernetes.io/component"], "voter")
+        clients = specs["Service", "broker"]
+        self.assertEqual(clients["selector"]["app.kubernetes.io/component"], "router")
+        self.assertEqual([p["port"] for p in clients["ports"]], [7474, 7443])
+        self.assertEqual(specs["PodDisruptionBudget", "broker-voters"]["minAvailable"], 2)
+        self.assertEqual(specs["PodDisruptionBudget", "broker-router"]["minAvailable"], 1)
+        policy = specs["NetworkPolicy", "broker-voters"]
+        self.assertEqual(policy["podSelector"]["matchLabels"], peers["selector"])
+        router = specs["Deployment", "broker-router"]
+        self.assertEqual(router["replicas"], 2)
+        self.assertFalse(router["template"]["spec"]["automountServiceAccountToken"])
+        proxy = specs["ConfigMap", "broker-router"]["haproxy.cfg"]
+        self.assertEqual(proxy.count("option httpchk GET /readyz"), 2)
+        self.assertEqual(proxy.count("check port 7474"), 2)
+        for i in range(3):
+            for port in (7443, 7474):
+                self.assertIn(f"broker-v{i}-0.broker-peers.tasks.svc.corp.test:{port}", proxy)
+
+    def test_replication_rejects_unsafe_combinations(self):
+        for value in ["ha.enabled=true", "replicaClaim=backup", "brokerAccess=false",
+                      "bridgeSecretName=", "replication.cluster=", "persistence.keep=false",
+                      "persistence.existingClaim=data", "replication.accessMode=ReadWriteMany",
+                      "replication.operation=restore", "replication.peerSecrets={a,b}",
+                      "replication.peerSecrets={a,b,a}", "replication.peerSecrets={a,b,spooltail-keys}",
+                      "replication.clusterDomain=bad/path"]:
+            with self.subTest(value=value):
+                self.assertNotEqual(self.replication("--set", value).returncode, 0)
+        self.assertNotEqual(template("--set", "replication.operation=initialize").returncode, 0)
+
+    def test_kubectl_bundle(self):
+        with tempfile.TemporaryDirectory() as out:
+            subprocess.run(
+                ["bash", ROOT / "deploy/kubernetes/render-replication.sh", out],
+                env={**os.environ, "RELEASE": "broker", "NAMESPACE": "tasks"},
+                check=True,
+            )
+            for operation in ("initialize", "serve"):
+                manifest = (Path(out) / f"spooltail-{operation}.yaml").read_text()
+                expected = template("-f", CHART / "values-production.yaml",
+                                    "-f", CHART / "values-replication.yaml",
+                                    "--set-string", f"replication.operation={operation}")
+                self.assertEqual(expected.stdout, manifest)
 
     def test_invalid_values_fail_closed(self):
         for flag, value in [

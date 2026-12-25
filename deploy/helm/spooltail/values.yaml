@@ -64,3 +64,16 @@ wakeDeferred: false
 requestLog: false
 # Full HTTP/protobuf URL of a trusted collector, including /v1/traces.
 tracesEndpoint: ""
+
+# Three independent voters. Use values-replication.yaml for an example.
+replication:
+  enabled: false
+  cluster: ""
+  operation: serve
+  # Ordered existing Secrets, one per slot, with ca.crt, tls.crt and tls.key.
+  peerSecrets: []
+  clusterDomain: cluster.local
+  accessMode: ReadWriteOncePod
+  # Required anti-affinity. Empty disables it for single-node testing only.
+  topologyKey: kubernetes.io/hostname
+  routerImage: haproxy:3.2-alpine@sha256:b0277d2d1dd31051fc74fe5f81b3ed1c9df10046b43a5ec3cf7eb3ce1e7a7d62

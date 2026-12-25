@@ -1,6 +1,6 @@
 //! One bounded mutual TLS exchange per request. The dedicated CA authenticates
 //! the three trusted voters. Every response must also match the addressed slot.
-use super::{Config, Node, Op, Packet, Stamp, Voter, image};
+use super::{Config, Node, Op, Packet, Peer, Stamp, Voter, image};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 use rustls::{
@@ -11,7 +11,7 @@ use rustls::{
 use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::{
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::Arc,
     thread,
     time::Duration,
@@ -85,26 +85,34 @@ impl Transport {
 }
 
 impl Transport {
-    fn connect(
-        &self,
-        address: std::net::SocketAddr,
-    ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    fn connect(&self, address: &Peer) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+        let (addr, server) = if let Ok(addr) = address.0.parse::<SocketAddr>() {
+            (addr, addr.ip().into())
+        } else {
+            // Re-resolve after pod replacement. TLS authenticates the stable
+            // DNS name from membership, including on the first connection.
+            let (host, _) = address.0.rsplit_once(':').unwrap();
+            let addr = address
+                .0
+                .to_socket_addrs()?
+                .find(SocketAddr::is_ipv4)
+                .ok_or_else(|| anyhow::anyhow!("no IPv4 peer for {host}"))?;
+            (
+                addr,
+                rustls::pki_types::ServerName::try_from(host.to_owned())?,
+            )
+        };
         let tcp = socket(TcpStream::connect_timeout(
-            &address,
+            &addr,
             Duration::from_millis(300),
         )?)?;
         Ok(StreamOwned::new(
-            ClientConnection::new(self.client.clone(), address.ip().into())?,
+            ClientConnection::new(self.client.clone(), server)?,
             tcp,
         ))
     }
 
-    pub(super) fn request(
-        &self,
-        address: std::net::SocketAddr,
-        id: usize,
-        q: &Packet,
-    ) -> Result<Packet> {
+    pub(super) fn request(&self, address: &Peer, id: usize, q: &Packet) -> Result<Packet> {
         // Election rounds collect both responses. Bound each control
         // exchange below the stagger between candidates so a paused slot
         // cannot make both healthy voters campaign at the same time.
@@ -162,7 +170,7 @@ impl Node {
     }
 
     fn sync(&self, id: usize, q: &Packet, base: Stamp) -> Result<u64> {
-        let mut tls = self.tls.connect(self.config.peers[id])?;
+        let mut tls = self.tls.connect(&self.config.peers[id])?;
         send(&mut tls, q)?;
         let mut r = verified(&mut tls, id, q)?;
         let mut bytes = 0;
@@ -185,9 +193,9 @@ impl Node {
 
     pub(super) fn exchange(&self, id: usize, q: &Packet) -> Result<Packet> {
         if q.op != Op::Fetch {
-            return self.tls.request(self.config.peers[id], id, q);
+            return self.tls.request(&self.config.peers[id], id, q);
         }
-        let mut tls = self.tls.connect(self.config.peers[id])?;
+        let mut tls = self.tls.connect(&self.config.peers[id])?;
         send(&mut tls, q)?;
         let r = verified(&mut tls, id, q)?;
         ensure!(
@@ -204,7 +212,22 @@ impl Node {
         Ok(r)
     }
     pub(super) fn listen(self: &Arc<Self>) -> Result<()> {
-        let listener = TcpListener::bind(self.config.peers[self.config.node])?;
+        let local = &self.config.peers[self.config.node].0;
+        let bind = match local.parse::<SocketAddr>() {
+            Ok(addr) => addr,
+            Err(_) => {
+                let (host, port) = local.rsplit_once(':').unwrap();
+                // A localhost peer should never expose a test listener on
+                // the other interfaces. Pod DNS is published after startup.
+                let ip = if host == "localhost" {
+                    std::net::Ipv4Addr::LOCALHOST
+                } else {
+                    std::net::Ipv4Addr::UNSPECIFIED
+                };
+                SocketAddr::from((ip, port.parse::<u16>()?))
+            }
+        };
+        let listener = TcpListener::bind(bind)?;
         let node = self.clone();
         thread::spawn(move || {
             // Serial admission bounds memory even when a peer is catching up.
@@ -270,6 +293,7 @@ impl Voter {
         Self::accept(&tx, q.promise, q.stamp)?;
         tx.commit()?;
         self.contact = std::time::Instant::now();
+        self.synced = Some(self.contact);
         Ok(())
     }
 }

@@ -10,5 +10,5 @@ COPY --from=build /build/target/release/spooltail /usr/local/bin/spooltail
 RUN install -d -o 10001 -g 10001 /data
 USER 10001:10001
 ENV SPOOLTAIL_DATA=/data SPOOLTAIL_LISTEN=0.0.0.0:7474
-EXPOSE 7474 7443
+EXPOSE 7474 7443 7480
 ENTRYPOINT ["spooltail"]

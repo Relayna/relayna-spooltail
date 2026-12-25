@@ -1,0 +1,7 @@
+# Layer over values-production.yaml. Use a new release and unique cluster ID.
+# Run operation=initialize once before serving. See docs/cluster.md.
+bridgeSecretName: spooltail-keys
+replication:
+  enabled: true
+  cluster: spooltail-prod
+  peerSecrets: [spooltail-peer-0, spooltail-peer-1, spooltail-peer-2]

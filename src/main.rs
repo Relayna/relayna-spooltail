@@ -830,7 +830,7 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
-const USAGE: &str = "Usage: spooltail [--help | --version | standby | cluster-init CONFIG | cluster CONFIG | cluster-status CONFIG | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
+const USAGE: &str = "Usage: spooltail [--help | --version | standby | cluster-init CONFIG | cluster CONFIG | cluster-status CONFIG | cluster-ready CONFIG | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
 
 const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
 
@@ -840,6 +840,7 @@ Commands
   standby                          Wait for the active writer to exit, then take over
   cluster-init CONFIG              Initialize an empty voter directory
   cluster CONFIG                   Join a three-member quorum, serve if elected
+  cluster-ready CONFIG             Check recent synchronization of this voter
   cluster-status CONFIG            Query all voter ballots and accepted sequences
   ha-init CLUSTER                  Enroll a protected volume offline
   ha CLUSTER                       Wait for exclusive ownership, recover and serve
@@ -874,6 +875,25 @@ Example
   SPOOLTAIL_DATA=./data spooltail
 
 See README.md for retention, partitioning, gRPC and worker setup.";
+
+fn shutdown_signal() -> Result<impl Future<Output = std::io::Result<()>>> {
+    #[cfg(unix)]
+    let shutdown = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            std::io::Result::Ok(())
+        }
+    };
+    #[cfg(not(unix))]
+    let shutdown = tokio::signal::ctrl_c();
+    Ok(shutdown)
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -931,7 +951,14 @@ async fn main() -> Result<()> {
             );
             None
         }
-        [cmd, _] if matches!(cmd.as_str(), "cluster" | "cluster-init" | "cluster-status") => None,
+        [cmd, _]
+            if matches!(
+                cmd.as_str(),
+                "cluster" | "cluster-init" | "cluster-status" | "cluster-ready"
+            ) =>
+        {
+            None
+        }
         [cmd] if cmd == "standby" => None,
         [] => None,
         _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
@@ -941,20 +968,43 @@ async fn main() -> Result<()> {
     let access = access::Access::from_env()?;
     let replica_dir = std::env::var_os("SPOOLTAIL_REPLICA_DIR");
     let data = DiskPath::new(&dir);
+    let mut early_shutdown = None;
     let active = match args.as_slice() {
-        [cmd, file] if matches!(cmd.as_str(), "cluster" | "cluster-init" | "cluster-status") => {
+        [cmd, file]
+            if matches!(
+                cmd.as_str(),
+                "cluster" | "cluster-init" | "cluster-status" | "cluster-ready"
+            ) =>
+        {
             anyhow::ensure!(
-                cmd == "cluster-status" || std::env::var_os("SPOOLTAIL_DATA").is_some(),
+                matches!(cmd.as_str(), "cluster-status" | "cluster-ready")
+                    || std::env::var_os("SPOOLTAIL_DATA").is_some(),
                 "cluster requires SPOOLTAIL_DATA"
             );
             anyhow::ensure!(
                 mode.as_deref().unwrap_or("shared") == "shared",
                 "cluster requires shared indexes"
             );
-            let Some(active) = cluster::start(cmd, file, data, &access)? else {
+            if cmd != "cluster" {
+                cluster::start(cmd, file, data, &access)?;
                 return Ok(());
+            }
+            // A follower can spend its entire life in election. Install the
+            // signal handler before starting it, especially as container PID 1.
+            // A dedicated thread, like the peer listener, can exit with the
+            // process without holding Tokio's blocking pool open on shutdown.
+            let mut signal = Box::pin(shutdown_signal()?);
+            let (send, recv) = tokio::sync::oneshot::channel();
+            let (file, root, keys) = (file.clone(), data.to_path_buf(), access.clone());
+            std::thread::spawn(move || {
+                let _ = send.send(cluster::start("cluster", &file, &root, &keys));
+            });
+            let elected = tokio::select! {
+                result=&mut signal=>return Ok(result?),
+                result=recv=>result??,
             };
-            Some(active)
+            early_shutdown = Some(signal);
+            elected
         }
         _ => {
             anyhow::ensure!(
@@ -1184,21 +1234,10 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("bind broker listener")?;
-    #[cfg(unix)]
-    let shutdown = {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        async move {
-            tokio::select! {
-                _ = terminate.recv() => {},
-                _ = interrupt.recv() => {},
-            }
-            std::io::Result::Ok(())
-        }
+    let shutdown = match early_shutdown {
+        Some(signal) => signal,
+        None => Box::pin(shutdown_signal()?),
     };
-    #[cfg(not(unix))]
-    let shutdown = tokio::signal::ctrl_c();
     println!(
         "Listening {} recovered_frames={recovered}",
         listener.local_addr()?

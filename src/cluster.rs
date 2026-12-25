@@ -21,12 +21,50 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Persist configured names, never transient pod addresses. Keep the exact
+// canonical SocketAddr encoding of existing IP-based voter domains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+struct Peer(String);
+
+impl TryFrom<String> for Peer {
+    type Error = anyhow::Error;
+    fn try_from(value: String) -> Result<Self> {
+        if let Ok(ip) = value.parse::<SocketAddr>() {
+            ensure!(
+                ip.port() > 0 && !ip.ip().is_unspecified(),
+                "invalid peer address"
+            );
+            return Ok(Self(ip.to_string()));
+        }
+        let (host, port) = value.rsplit_once(':').context("missing peer port")?;
+        let port: u16 = port.parse()?;
+        ensure!(
+            port > 0
+                && host.len() <= 253
+                && host.split('.').all(|label| !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                && matches!(
+                    rustls::pki_types::ServerName::try_from(host),
+                    Ok(rustls::pki_types::ServerName::DnsName(_))
+                ),
+            "invalid peer DNS name"
+        );
+        Ok(Self(format!("{}:{port}", host.to_ascii_lowercase())))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     cluster: String,
     node: usize,
-    peers: [SocketAddr; 3],
+    peers: [Peer; 3],
     ca: PathBuf,
     cert: PathBuf,
     key: PathBuf,
@@ -54,11 +92,14 @@ struct Packet {
     ok: bool,
     version: String,
     bytes: i64,
+    #[serde(default)]
+    ready: bool,
 }
 
 struct Voter {
     db: Connection,
     contact: Instant,
+    synced: Option<Instant>,
 }
 
 struct Node {
@@ -85,12 +126,13 @@ pub(crate) struct Leader {
 impl Node {
     fn open(config: Config, root: &Path, access: &Access, init: bool) -> Result<Self> {
         ha::cluster(&config.cluster)?;
-        let peers = config.peers;
+        let peers = &config.peers;
         ensure!(
             config.node < 3
-                && peers.iter().enumerate().all(|(i, p)| p.port() > 0
-                    && !p.ip().is_unspecified()
-                    && !peers[..i].contains(p)),
+                && peers
+                    .iter()
+                    .enumerate()
+                    .all(|(i, p)| !peers[..i].contains(p)),
             "expected three distinct voters and node 0..2"
         );
         let tenant = access.tenant().context("cluster requires broker access")?;
@@ -147,6 +189,7 @@ impl Node {
         let voter = Voter {
             db,
             contact: Instant::now(),
+            synced: None,
         };
         image::install(&voter.db, None)?;
         ensure!(
@@ -173,6 +216,7 @@ impl Node {
             stamp: (0, 0),
             ok: false,
             bytes: 0,
+            ready: false,
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -205,9 +249,13 @@ impl Node {
                     .execute("UPDATE voter SET promise=?", [q.promise])?;
             }
             Op::Prepare if q.promise == promise => {}
-            Op::Sync if q.promise == promise && q.stamp == stamp && q.stamp.0 == promise => {}
+            Op::Sync if q.promise == promise && q.stamp == stamp && q.stamp.0 == promise => {
+                voter.synced = Some(Instant::now());
+            }
             Op::Fetch if q.promise == promise && q.stamp == stamp => {}
             Op::Status => {
+                reply.ready =
+                    promise == stamp.0 && voter.synced.is_some_and(|t| t.elapsed() < QUIET_PERIOD);
                 reply.ok = true;
                 return Ok(reply);
             }
@@ -358,6 +406,7 @@ impl Leader {
         }
         drop(sender);
         let bytes = rx.recv().context("no majority")?;
+        self.node.voter.lock().unwrap().synced = Some(Instant::now());
         if bytes > 0 {
             self.last_delta.store(bytes, Ordering::Relaxed);
         }
@@ -461,13 +510,14 @@ pub(crate) struct Active {
 
 pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Result<Option<Active>> {
     let config: Config = serde_json::from_slice(&fs::read(file)?)?;
-    if cmd == "cluster-status" {
+    if matches!(cmd, "cluster-status" | "cluster-ready") {
+        ensure!(config.node < 3, "invalid node");
         let tls = transport::Transport::new(&config)?;
         let domain = serde_json::to_string(&(
             2,
             &config.cluster,
             access.tenant().context("cluster requires broker access")?,
-            config.peers,
+            &config.peers,
         ))?;
         let mut members = Vec::new();
         for (id, addr) in config.peers.iter().enumerate() {
@@ -480,10 +530,21 @@ pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Resu
                 ok: false,
                 version: String::new(),
                 bytes: 0,
+                ready: false,
             };
-            let reply = tls.request(*addr, id, &request).ok().map(|p| {
+            if cmd == "cluster-ready" {
+                if id != config.node {
+                    continue;
+                }
+                ensure!(
+                    tls.request(addr, id, &request)?.ready,
+                    "voter has no recent quorum contact"
+                );
+                return Ok(None);
+            }
+            let reply = tls.request(addr, id, &request).ok().map(|p| {
                 serde_json::json!({
-                    "id":p.id, "version":p.version, "promise":p.promise, "stamp":p.stamp, "image_bytes":p.bytes
+                    "id":p.id, "version":p.version, "promise":p.promise, "stamp":p.stamp, "image_bytes":p.bytes,"ready":p.ready
                 })
             });
             members.push(reply);

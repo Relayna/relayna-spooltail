@@ -22,9 +22,9 @@ Startup verifies stored blocks. Failover can require a full network copy, local 
 
 ## Provision three voters
 
-Use separate, durable filesystems on three hosts in independent failure domains. Each needs local locking and reliable file sync. Use stable, directly routable IP addresses. Keep clocks synchronized for leases and deadlines. On Kubernetes use a separate PVC and stable address per voter. The existing Helm chart deploys the standalone or storage-fenced profile only.
+Use separate, durable filesystems on three hosts in independent failure domains. Each needs local locking and reliable file sync. Use stable, directly routable IP addresses or DNS names with IPv4 records. DNS peers listen on all IPv4 interfaces except for localhost, which binds to loopback. The broker resolves each name when connecting and pins the configured name in membership. Keep clocks synchronized for leases and deadlines. For [Kubernetes and Helm](kubernetes.md), use three independent PVCs, per-voter Secrets and the two-phase installation.
 
-Use a dedicated private CA for this cluster. Issue each voter a separate PEM certificate with its peer IP in the subject alternative names, client and server authentication usages, and a protected private key. The peer port uses mutual TLS. Every identity trusted by this CA has voter authority and can access private checkpoint data. Restrict network access to the three hosts. Keep broker access keys and checkpoint credentials separate from the peer identity.
+Use a dedicated private CA for this cluster. Issue each voter a separate PEM certificate with its configured peer IP or DNS name in the subject alternative names, client and server authentication usages, and a protected private key. The peer port uses mutual TLS. Every identity trusted by this CA has voter authority and can access private checkpoint data. Restrict network access to the three hosts. Keep broker access keys and checkpoint credentials separate from the peer identity.
 
 Create a config outside each data directory. Keep the cluster name and ordered peer addresses identical. Set `node` to the member's zero-based position. This example is for the first member.
 
@@ -64,7 +64,7 @@ With the member config, peer credentials and access file, query the voters direc
 spooltail cluster-status /etc/spooltail/member.json
 ```
 
-The array follows peer order. A null entry means the member could not be verified or reached. Each reply includes its binary version, highest promised ballot and last accepted `stamp` as a ballot and sequence pair. An accepted stamp on one member alone does not establish commitment.
+The array follows peer order. A null entry means the member could not be verified or reached. Each reply includes its binary version, highest promised ballot and last accepted `stamp` as a ballot and sequence pair. The `ready` field reports recent synchronization with the current ballot. Run `spooltail cluster-ready /etc/spooltail/member.json` to probe the configured slot. An accepted stamp on one member alone does not establish commitment.
 
 On the leader, use the operator credential to read `GET /cluster`. Check `cluster`, `leader`, `ballot` and `sequence` against the direct voter reports. Each direct report includes `image_bytes` for its local copy.
 

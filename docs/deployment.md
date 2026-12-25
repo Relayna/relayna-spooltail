@@ -4,9 +4,9 @@ Use the repository root for build and chart commands. Private checkpoint RPCs an
 
 ## Upgrade to 2.0.0
 
-Existing standalone and storage-fenced installations keep the same startup mode, data directory, PVC and v1 client protocol. Back up the volume and roll the chart and broker together. The chart still runs one broker.
+Existing standalone and storage-fenced installations keep the same startup mode, data directory, PVC and v1 client protocol. Back up the volume and roll the chart and broker together. The default chart still runs one broker.
 
-For the [three-voter mode](cluster.md), start a new cluster with three empty, independent volumes. There is no in-place conversion from a 1.x volume. Keep existing workloads on the original broker until drained. Follow the [rolling upgrade procedure](cluster.md#roll-a-compatible-upgrade) for compatible cluster releases.
+For [three-voter replication on Kubernetes](kubernetes.md), start a new cluster with three empty, independent volumes. There is no in-place conversion from a 1.x volume. Keep existing workloads on the original broker until drained. Follow the [rolling upgrade procedure](cluster.md#roll-a-compatible-upgrade) for compatible cluster releases.
 
 ## Upgrade to 1.6.0
 

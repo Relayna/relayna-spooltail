@@ -105,6 +105,7 @@ fn atomic_vote_survives_broken_streams_and_restart() -> Result<()> {
     let mut voter = Voter {
         db: Connection::open(&path)?,
         contact: Instant::now(),
+        synced: None,
     };
     voter.db.execute_batch(image::SCHEMA)?;
     voter.db.execute_batch(
@@ -117,6 +118,7 @@ fn atomic_vote_survives_broken_streams_and_restart() -> Result<()> {
         promise: 3,
         stamp: (3, 1),
         ok: false,
+        ready: false,
         version: String::new(),
         bytes: image::size(&db)?,
     };
@@ -139,6 +141,7 @@ fn atomic_vote_survives_broken_streams_and_restart() -> Result<()> {
     let voter = Voter {
         db: Connection::open(path)?,
         contact: Instant::now(),
+        synced: None,
     };
     assert_eq!(voter.state()?, (3, (3, 1)));
     assert!(image::size(&voter.db)? < q.bytes);
@@ -172,10 +175,43 @@ fn legacy_conversion_keeps_promise_and_committed_bytes() -> Result<()> {
     assert_eq!(
         Voter {
             db,
-            contact: Instant::now()
+            contact: Instant::now(),
+            synced: None
         }
         .state()?,
         (9, (7, 3))
     );
+    Ok(())
+}
+
+#[test]
+fn membership_pins_dns_names_and_preserves_ip_domains() -> Result<()> {
+    // Enrollment is offline. DNS records only appear when pods start.
+    let peers: [Peer; 3] = serde_json::from_str(
+        r#"["Node-0.Peers.Tasks.svc.cluster.local:7480","10.0.0.2:7480","[::1]:7480"]"#,
+    )?;
+    assert_eq!(
+        serde_json::to_string(&peers)?,
+        r#"["node-0.peers.tasks.svc.cluster.local:7480","10.0.0.2:7480","[::1]:7480"]"#,
+    );
+    let ip: SocketAddr = "10.0.0.2:7480".parse()?;
+    assert_eq!(
+        serde_json::to_string(&ip)?,
+        serde_json::to_string(&peers[1])?
+    );
+    for bad in [
+        "peer",
+        "peer:0",
+        "0.0.0.0:7480",
+        "[::]:7480",
+        "a..b:7480",
+        "-bad:7480",
+        "bad-:7480",
+        "peer/other:7480",
+        "*.svc:7480",
+        "peer:65536",
+    ] {
+        assert!(Peer::try_from(bad.to_owned()).is_err(), "{bad}");
+    }
     Ok(())
 }

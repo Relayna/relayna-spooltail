@@ -68,6 +68,7 @@ nav:
       - Access and recovery: recovery.md
       - High availability: ha.md
       - Three-member replication: cluster.md
+      - Replication on Kubernetes: kubernetes.md
       - AKS recovery: aks-recovery.md
   - Engineering:
       - Storage design: design.md
