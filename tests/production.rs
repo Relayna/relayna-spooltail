@@ -384,5 +384,7 @@ async fn volume_limit_blocks_new_work_and_retention_survives_restart() -> Result
     Ok(())
 }
 
+#[path = "production/cluster.rs"]
+mod cluster;
 #[path = "production/ha.rs"]
 mod ha;

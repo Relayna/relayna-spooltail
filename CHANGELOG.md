@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 - 2026-12-26
+
+[Run a three-voter cluster](docs/cluster.md) with one logical writer, majority persistence, automatic failover and catch-up. Cluster mode is experimental and uses bounded full-state images. The existing standalone and HA startup modes remain available. The broker, SDKs, CLI and chart move to 2.0.0.
+
+- Inspect voter versions and accepted state with `cluster-status`. Check sync and capacity through the protected `/cluster` route.
+- Fence old work and stream ownership on election. Preserve consumer offsets and private provider reservations.
+- [Review deployment limits and upgrade requirements](docs/deployment.md#upgrade-to-200) before changing any installation.
+
 ## 1.6.0 - 2026-12-26
 
 [Coordinate agent workflows](docs/agents.md) with the durable Python runner. The broker, CLI, chart and SDKs move to 1.6.0 without a storage or wire migration.

@@ -31,6 +31,8 @@ For one task, `Last-Event-ID: E41` excludes E41. Persist the ID after handling t
 
 A gap means the requested cursor is unknown or history has expired. Stop consumers that require every transition until you can recover the missing range or approve a loss policy. A display that can tolerate missing states can fetch retained history **without** a cursor. Passing the earliest retained ID as `after` skips that event. [Audit history](storage.md#configure-audit-input-retention) may extend beyond the hot window when configured.
 
+For a [three-member cluster](cluster.md), reconnect through the leader endpoint. An election fences previous work attempts and managed membership. Reclaim work or rejoin the group while preserving committed offsets and last processed task event IDs.
+
 ## Recover with the same volume
 
 | Failure | What to do |

@@ -4,6 +4,8 @@ Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below a
 
 With [broker access enabled](recovery.md#isolate-a-tenant), send the operator key as `Authorization: Bearer <key>` for HTTP, SSE and WebSocket upgrades. Missing, invalid or repeated credentials return HTTP 401. The signed wake route uses its own service secret. The [empty health probes](operations.md) are public. Keep HTTP behind a TLS gateway or on loopback.
 
+In [cluster mode](cluster.md#check-cluster-health), operators can read `GET /cluster` for the current leader, synchronized voters and state image size.
+
 ## Queue registration
 
 The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restrict discovery and mutation access on the trusted listener. With the dashboard disabled, discovery includes only explicitly registered queues. With it enabled, discovery also includes lease and waiter groups. Counts can represent the same topic record in several independent groups. Registration preserves existing work, checkpoints and lease generations. It is incompatible with audit-only topics.

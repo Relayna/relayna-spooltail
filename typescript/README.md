@@ -8,7 +8,7 @@ Build from the repository root with Node.js 24+.
 (cd typescript && npm ci --ignore-scripts && npm pack)
 ```
 
-In your application, run `npm install /path/to/typescript/relayna-spooltail-1.6.0.tgz`. With a local broker running on loopback, try the following in an ES module.
+In your application, run `npm install /path/to/typescript/relayna-spooltail-2.0.0.tgz`. With a local broker running on loopback, try the following in an ES module.
 
 ```js
 import { SpooltailClient } from "@relayna/spooltail";

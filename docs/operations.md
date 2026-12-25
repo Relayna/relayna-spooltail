@@ -1,6 +1,6 @@
 # Monitor and drain a broker
 
-Spooltail 1.6.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
+Spooltail 2.0.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
 
 | Request | Success | What to do on failure |
 | --- | --- | --- |

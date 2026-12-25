@@ -5,6 +5,7 @@ mod bench_lock;
 mod bench_tls;
 mod bridge;
 mod claim_wait;
+mod cluster;
 mod dashboard;
 mod feedback;
 mod grpc;
@@ -56,6 +57,7 @@ use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone)]
 struct Broker {
+    leader: Option<Arc<cluster::Leader>>,
     // A pending copy waits for admitted publishers, then pins a consistent
     // prefix before more writes enter. Payload copying runs outside this gate.
     copy_gate: Option<Arc<tokio::sync::RwLock<()>>>,
@@ -69,6 +71,7 @@ struct Broker {
 impl Broker {
     fn new(store: Store) -> Self {
         Self {
+            leader: None,
             copy_gate: store.ha.as_ref().map(|_| Arc::default()),
             telemetry: Arc::default(),
             stop: Default::default(),
@@ -97,27 +100,27 @@ impl Broker {
         &self,
         f: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            with_store(&store, |store| {
+        self.blocking(false, move |b| {
+            let store = &b.store;
+            with_store(store, |store| {
                 store.ensure_readable()?;
                 f(store)
             })
         })
-        .await?
+        .await
     }
     async fn move_task(&self, task: String, from: u32, to: u32) -> Result<()> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let (journal, grouped) = with_store(&store, |s| {
+        self.blocking(false, move |b| {
+            let store = &b.store;
+            let (journal, grouped) = with_store(store, |s| {
                 Ok::<_, anyhow::Error>((s.journal(from)?, s.groups_journal_sync()))
             })?;
             // Grouped appends may need the journal again to sync. The metadata
             // lock and in-flight marker fence their ownership changes directly.
             let _writer = (!grouped).then(|| journal.blocking_lock());
-            with_idle_task(&store, &task, |s| s.move_task(&task, from, to))
+            with_idle_task(store, &task, |s| s.move_task(&task, from, to))
         })
-        .await?
+        .await
     }
 }
 
@@ -224,7 +227,7 @@ async fn publish_frame(
         Some(gate) => Some(gate.clone().read_owned().await),
         None => None,
     };
-    tokio::task::spawn_blocking(move || {
+    b.blocking(true, move |b| {
         let _permit = permit;
         let task = frame.key()?.0.to_owned();
         let cancellation = matches!(intent, Some(TaskIntent::Cancellation(_)));
@@ -234,6 +237,14 @@ async fn publish_frame(
                 if intent.is_some() {
                     // A request for an unknown task must not pick its initial partition.
                     store.task_partition(&task)?;
+                }
+                if intent.is_none()
+                    && frame.completion.is_none()
+                    && frame.progress.is_none()
+                    && b.leader.as_ref().is_some_and(|l| l.near_limit())
+                    && store.existing_event(&frame)?.is_none()
+                {
+                    return Err(store::Problem::Capacity.into());
                 }
                 if !cancellation
                     && (store.space.reserve > 0 || store.space.limit > 0)
@@ -297,17 +308,17 @@ async fn publish_frame(
                         }
                         staged.wait()
                     });
-                    break finish_publish(&b, &frame, partition, write, started)?;
+                    break finish_publish(b, &frame, partition, write, started)?;
                 }
                 Some(Prepared::Write(body)) => {
                     let write = journal.append(&frame, partition, &body);
-                    break finish_publish(&b, &frame, partition, write, started)?;
+                    break finish_publish(b, &frame, partition, write, started)?;
                 }
             }
         };
         Ok(position)
     })
-    .await?
+    .await
 }
 fn finish_publish(
     b: &Broker,
@@ -410,6 +421,9 @@ fn feed(b: Broker, topic: String, task: String, after: Option<String>) -> Feed {
             match notice {
                 Ok((offset, _)) if offset <= position => continue,
                 Ok((offset, delivery)) if channel.can_deliver_after(position) => {
+                    // Local append wakes this channel before the blocking writer
+                    // releases its quorum gate. Wait for that commit before yield.
+                    if b.leader.is_some() && b.run(|_| Ok(())).await.is_err() { return; }
                     position = offset;
                     let terminal = delivery.terminal;
                     yield delivery;
@@ -824,7 +838,7 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
-const USAGE: &str = "Usage: spooltail [--help | --version | standby | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
+const USAGE: &str = "Usage: spooltail [--help | --version | standby | cluster-init CONFIG | cluster CONFIG | cluster-status CONFIG | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
 
 const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
 
@@ -832,6 +846,9 @@ Commands
   -h, --help                       Show this help without opening broker storage
   -V, --version                    Print the broker version
   standby                          Wait for the active writer to exit, then take over
+  cluster-init CONFIG              Initialize an empty voter directory
+  cluster CONFIG                   Join a three-member quorum, serve if elected
+  cluster-status CONFIG            Query all voter ballots and accepted sequences
   ha-init CLUSTER                  Enroll a protected volume offline
   ha CLUSTER                       Wait for exclusive ownership, recover and serve
   restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced
@@ -922,6 +939,7 @@ async fn main() -> Result<()> {
             );
             None
         }
+        [cmd, _] if matches!(cmd.as_str(), "cluster" | "cluster-init" | "cluster-status") => None,
         [cmd] if cmd == "standby" => None,
         [] => None,
         _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
@@ -931,6 +949,33 @@ async fn main() -> Result<()> {
     let access = access::Access::from_env()?;
     let replica_dir = std::env::var_os("SPOOLTAIL_REPLICA_DIR");
     let data = DiskPath::new(&dir);
+    let active = match args.as_slice() {
+        [cmd, file] if matches!(cmd.as_str(), "cluster" | "cluster-init" | "cluster-status") => {
+            anyhow::ensure!(
+                cmd == "cluster-status" || std::env::var_os("SPOOLTAIL_DATA").is_some(),
+                "cluster requires SPOOLTAIL_DATA"
+            );
+            anyhow::ensure!(
+                mode.as_deref().unwrap_or("shared") == "shared",
+                "cluster requires shared indexes"
+            );
+            let Some(active) = cluster::start(cmd, file, data, &access)? else {
+                return Ok(());
+            };
+            Some(active)
+        }
+        _ => {
+            anyhow::ensure!(
+                !data.join("quorum.sqlite").try_exists()?
+                    && !data
+                        .parent()
+                        .is_some_and(|p| p.join("quorum.sqlite").exists()),
+                "voter data requires cluster mode"
+            );
+            None
+        }
+    };
+    let data = active.as_ref().map_or(data, |a| a.workspace.path());
     let mut schedule = None;
     let mut store = match args.as_slice() {
         [cmd, id] if cmd == "ha-init" => {
@@ -987,8 +1032,12 @@ async fn main() -> Result<()> {
     if dashboard {
         operations::init(&mut store)?;
     }
+    if let Some(a) = &active {
+        a.leader.activate(&mut store)?;
+    }
     let recovered = store.recovered_frames;
     let broker = Broker {
+        leader: active.as_ref().map(|a| a.leader.clone()),
         telemetry: Arc::new(telemetry::Telemetry::from_env()?),
         ..Broker::new(store)
     };
@@ -1096,6 +1145,11 @@ async fn main() -> Result<()> {
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]
     let app = app.route("/bench/ping", get(|| async { StatusCode::NO_CONTENT }));
+    let app = if broker.leader.is_some() {
+        app.route("/cluster", get(cluster::inspect))
+    } else {
+        app
+    };
     let app = if schedule.is_some() {
         app.route("/ha", get(ha::inspect))
     } else {
