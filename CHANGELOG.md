@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0 - 2026-12-26
+
+[Build TypeScript services and React views](docs/typescript.md) with the new `@relayna/spooltail` package. The broker, CLI, Python packages and Helm chart move to 1.5.0. Storage and the wire protocol are unchanged.
+
+- Submit and control durable tasks, stream status over SSE, process leased work and checkpoint manual groups over HTTP.
+- [Debug an execution](docs/dashboard.md#debug-an-execution) by stepping through a read-only capture. Compare changes on each topic without sending events.
+- [Verify a completed Python execution](docs/execution.md#verify-a-completed-execution) against recorded operation inputs and results. Run only trusted handlers with I/O confined to context operations.
+
 ## 1.4.0 - 2026-12-25
 
 [Run durable Python tasks](docs/execution.md) with versioned handlers, persisted step results, automatic lease renewal and capped exponential retries. The broker, CLI, Python packages and chart move to 1.4.0.

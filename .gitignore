@@ -9,3 +9,7 @@ __pycache__/
 /dashboard/node_modules/
 
 /cli/target/
+
+/typescript/node_modules/
+/typescript/dist/
+/typescript/*.tgz

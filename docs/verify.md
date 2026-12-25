@@ -34,6 +34,8 @@ uv run --python 3.11 --script tests/acceptance.py --events 800000
 SPOOLTAIL_INDEX_MODE=partitioned uv run --python 3.11 --script tests/acceptance.py --events 1000
 uv run --python 3.11 --script tests/deferred_wake.py --tasks 32
 uv run --python 3.13 --script tests/grpc_acceptance.py
+(cd typescript && npm ci --ignore-scripts && npm test)
+uv run --project python --locked --no-editable python tests/typescript_acceptance.py
 (cd dashboard && bun install --frozen-lockfile --ignore-scripts && bun run build && bun run test)
 node --test --experimental-test-coverage tests/dashboard.test.js tests/watch-task.test.mjs
 python3 -m unittest discover -s tests -p 'test_*.py'
@@ -45,9 +47,11 @@ uv run --project python --locked --no-editable python tests/python_sdk_acceptanc
 
 Regenerating the Python gRPC bindings should leave `git status` empty for the `_wire` directory. The acceptance drivers create temporary data directories and start real broker processes on loopback. The gRPC and Python SDK drivers use OpenSSL to create a test identity. The SDK driver checks task completion, replay gaps, and SSE resume after restart. Use `--events 1000` for a quick HTTP acceptance run.
 
+The TypeScript suite starts a protected release broker on a fresh loopback port. It checks cursor gaps, SSE reconnects, stale leases, feedback sealing and manual commits. The cross-language test installs the packed archive offline, approves a real Python task and verifies its replay. React tests cover cancellation on navigation and unmount. The dashboard tests verify that stepping through a capture requires no more network calls.
+
 ## Durable execution
 
-Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. The [report walkthrough](execution.md) exercises the same path interactively.
+Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. It also checks completed replay against the live history, rejects divergent handlers and counts provider calls. The [report walkthrough](execution.md) exercises the same path interactively.
 
 ## Failover and restore
 

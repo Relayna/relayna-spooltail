@@ -2,9 +2,13 @@
 
 Run commands from the repository root. The [local walkthrough](quickstart.md) starts one broker with HTTP on port 22473 and plaintext gRPC on 22474 and uses the Python client from the same checkout. The TLS examples below use separate ports.
 
+## TypeScript client
+
+Use the [TypeScript SDK and React hooks](typescript.md) to follow one task, submit work for a Python handler, or build a service that claims and settles leases over HTTP.
+
 ## Python client
 
-For 1.4.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
+For 1.5.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
 
 For a native handler with automatic lease renewal and replay, see [Durable Python tasks](execution.md).
 

@@ -4,6 +4,7 @@
   import { clock, num, ms } from "./model.mjs";
   import Table from "./Table.svelte";
   import QueueLookup from "./QueueLookup.svelte";
+  import Execution from "./Execution.svelte";
   import DeadLetter from "./DeadLetter.svelte";
 
   let { title, item, close } = $props();
@@ -39,6 +40,8 @@
           {[clock(s.at_ms), num(s.publishes), ms(s.publish_ms), num(s.claims), ms(s.claim_ms)][i]}
         {/snippet}
       </Table>
+    {:else if title === "Execution debugger"}
+      <Execution task={item}/>
     {:else if title === "Event payload"}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll long payloads.) -->
       <pre tabindex="0" aria-label="Event payload">{JSON.stringify(item, null, 2)}</pre>

@@ -87,6 +87,7 @@ async def exercise(directory, mode):
         await raises(ConflictError, w.submit("r", 2))
         assert await w.run_once()
         assert prepared == [1]
+        await raises(ReplayError, w.verify_replay("r"))
         assert not await w.run_once()
 
     async with client(config) as (c, _):
@@ -119,6 +120,49 @@ async def exercise(directory, mode):
         assert "private-" not in json.dumps(history)
         assert history[-1]["status"] == "completed" and history[-1]["result"] == {"ok": True}
         assert sum(e["status"] == "waiting_for_approval" for e in history) == 1
+
+        # Only the orchestrating function runs. Step, timer, control, and
+        # provider operations must read the log without invoking callbacks.
+        before = await w.store.read(w.prefix + "r")
+        report = await w.verify_replay("r")
+        assert report.matches and report.operations == (
+            "prepare",
+            "timer",
+            "report",
+            "publish",
+            "send",
+        )
+        assert "private" not in repr(report)
+        assert await w.store.read(w.prefix + "r") == before
+        assert [r.event for r in await c.history(w.status, "r")] == history
+        assert prepared == [1] and lookups == calls * 2 and len(calls) == 1
+        await raises(ReplayError, w.verify_replay("missing"))
+        await raises(ReplayError, bind(replace(reports, version="v2"), c).verify_replay("r"))
+
+        await raises(ReplayError, bind(reports, c, group="another-group").verify_replay("r"))
+        incomplete = json.loads(before)
+        del incomplete["execution"]["steps"][-1]["result"]
+        with patch.object(w.store, "read", return_value=json.dumps(incomplete)):
+            await raises(ReplayError, w.verify_replay("r"))
+
+        async def modified(ctx, request):
+            if change == "skip":
+                return {}
+            if change == "swallow":
+                await raises(ReplayError, ctx.step("unexpected", prepare, request))
+            if change == "input":
+                return await ctx.step("prepare", prepare, 99)
+            result = await reports.handler(ctx, request)
+            if change == "extra":
+                await ctx.effect("extra", {}, dispatch=dispatch, reconcile=reconcile)
+            return {**result, "changed": True}
+
+        candidate = bind(replace(reports, handler=modified), c)
+        for change in ("skip", "input", "extra", "swallow"):
+            await raises(ReplayError, candidate.verify_replay("r"))
+        change = "output"
+        assert not (await candidate.verify_replay("r")).matches
+        assert prepared == [1] and lookups == calls * 2 and len(calls) == 1
 
         @task("retry", version="1", retry=RetryPolicy(2, 200, 250))
         async def retry(ctx, request):
