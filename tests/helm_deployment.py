@@ -409,11 +409,14 @@ class HelmDeployment(unittest.TestCase):
         self.assertEqual(router["replicas"], 2)
         self.assertFalse(router["template"]["spec"]["automountServiceAccountToken"])
         proxy = specs["ConfigMap", "broker-router"]["haproxy.cfg"]
-        self.assertEqual(proxy.count("option httpchk GET /readyz"), 2)
-        self.assertEqual(proxy.count("check port 7474"), 2)
-        for i in range(3):
-            for port in (7443, 7474):
-                self.assertIn(f"broker-v{i}-0.broker-peers.tasks.svc.corp.test:{port}", proxy)
+        self.assertEqual(proxy.count("option httpchk GET /readyz"), 1)
+        self.assertEqual(proxy.count("check port 7474"), 1)
+        self.assertIn("bind :7474", proxy)
+        self.assertIn("bind :7443", proxy)
+        servers = [line.strip() for line in proxy.splitlines() if line.strip().startswith("server ")]
+        self.assertEqual(servers, [
+            f"server voter{i} broker-v{i}-0.broker-peers.tasks.svc.corp.test" for i in range(3)
+        ])
 
     def test_replication_rejects_unsafe_combinations(self):
         for value in ["ha.enabled=true", "replicaClaim=backup", "brokerAccess=false",

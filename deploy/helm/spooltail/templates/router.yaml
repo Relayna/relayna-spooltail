@@ -17,18 +17,19 @@ resolvers kube
 frontend health
   mode http
   bind :8404
-  http-request return status 200 if { nbsrv(writer-http) gt 0 } { nbsrv(writer-grpc) gt 0 }
+  http-request return status 200 if { nbsrv(writer) gt 0 }
   http-request return status 503
-{{- range $protocol, $port := dict "http" 7474 "grpc" 7443 }}
-listen writer-{{ $protocol }}
-  bind :{{ $port }}
+# One health decision for both transports. Omitting the server port
+# preserves the incoming port, including end-to-end gRPC TLS.
+listen writer
+  bind :7474
+  bind :7443
   option httpchk GET /readyz
   http-check expect status 200
-  default-server check port 7474 inter 2s rise 1 fall 2 resolvers kube resolve-prefer ipv4 init-addr none init-state fully-down
+  default-server check port 7474 inter 2s rise 1 fall 1 resolvers kube resolve-prefer ipv4 init-addr none init-state fully-down
   {{- range $i := until 3 }}
-  server voter{{ $i }} {{ include "spooltail.voterDNS" (list $ $i) }}:{{ $port }}
+  server voter{{ $i }} {{ include "spooltail.voterDNS" (list $ $i) }}
   {{- end }}
-{{- end }}
 {{- end }}
 {{- $r := .Values.replication }}
 {{- if and $r.enabled (eq $r.operation "serve") }}
