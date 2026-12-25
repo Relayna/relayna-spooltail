@@ -33,6 +33,7 @@ from .client import (
     WorkStats,
 )
 from .execution import (
+    Budget,
     EffectRejected,
     OutcomeUnknown,
     ReplayError,
@@ -55,6 +56,7 @@ __all__ = [
     "AuditTimeline",
     "BrokerCapabilities",
     "BrokerStats",
+    "Budget",
     "ConflictError",
     "CursorGapError",
     "DeadLetter",

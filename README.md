@@ -4,7 +4,11 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-## What's new in 1.5.0
+## What's new in 1.6.0
+
+[Run agent workflows](docs/agents.md) with child tasks, concurrent fan-out, resumable output chunks, spending limits and reverse-order compensation.
+
+## Developer tools in 1.5.0
 
 [Build a TypeScript client or React status view](docs/typescript.md). Follow a task across disconnects, send an approval and [step through its recorded history](docs/dashboard.md#debug-an-execution). For trusted Python handlers, [check the completed result](docs/execution.md#verify-a-completed-execution) using saved step and provider responses.
 
@@ -32,7 +36,7 @@ A Relayna SDK 1.19.0 worker can now save a provider job ID in Spooltail, release
 - [Wake jobs with signed callbacks](docs/clients.md#signed-job-wake-ups), cap claim rates and [inspect Bridge operations](docs/dashboard.md#monitor-bridge-services).
 - [Protect each tenant](docs/recovery.md#isolate-a-tenant) with separate worker and operator keys. A [local standby](docs/recovery.md#start-a-local-standby) handles process exit on the same volume. A [verified snapshot](docs/recovery.md#create-an-online-replica) restores state through the time of capture.
 
-Build from this checkout for 1.5.0. Authentication is opt-in. Keep the listeners private and use TLS for service credentials.
+Build from this checkout for 1.6.0. Authentication is opt-in. Keep the listeners private and use TLS for service credentials.
 
 [![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
 

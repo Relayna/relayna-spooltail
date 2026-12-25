@@ -10,6 +10,7 @@ Spooltail stores tasks and events on one volume. A pool of workers can share a q
 
 | Goal | Guide |
 | --- | --- |
+| Coordinate agent tasks | [Fan-out, streaming, budgets and recovery](agents.md) |
 | Build a web application | [TypeScript and React](typescript.md) · [Debug an execution](dashboard.md#debug-an-execution) |
 | Run a durable Python handler | [Tasks, timers, approvals and provider recovery](execution.md) · [Upgrade to 1.4.0](deployment.md#upgrade-to-140) |
 | Resume a Bridge job after a restart | [Bridge walkthrough](bridge.md) · [SDK integration](clients.md#private-bridge-checkpoints) |
@@ -27,10 +28,11 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-The walkthrough uses **1.5.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
+The walkthrough uses **1.6.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
 
 | Version | What to check |
 | --- | --- |
+| Broker, CLI and SDKs 1.6.0 | [Run agent workflows](agents.md) · [Upgrade](deployment.md#upgrade-to-160) |
 | Broker, CLI and SDKs 1.5.0 | [Follow a task in React](typescript.md#render-live-status) or [check a completed execution](execution.md#verify-a-completed-execution). |
 | Broker, CLI and Python client 1.4.0 | [Run durable Python tasks and recover uncertain writes](execution.md). |
 | Broker, CLI and Python client 1.3.0 | [Recover a fenced writer, monitor recovery copies and restore a lost disk](ha.md). |
@@ -45,7 +47,7 @@ The walkthrough uses **1.5.0 from source**. The [0.1.0 release](https://github.c
 | Broker and Python client 0.0.9 | The dashboard is opt-in. Upgrade both for dead-letter reasons. Earlier events can lack reasons or lease history. |
 | 0.0.8 | Blocking claims require `WaitClaim`. Use an immediate claim with older brokers. |
 | 0.0.7 | Feedback sealing needs support on both sides. Keep the feedback history through finalization. |
-| Helm chart 1.5.0 | The chart in this checkout defaults to broker 1.5.0. Supply a locally built image until that version is published. |
+| Helm chart 1.6.0 | The chart in this checkout defaults to broker 1.6.0. Supply a locally built image until that version is published. |
 
 See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for upgrade details. The `spooltail.v1` schema names the gRPC service contract. The portable `relayna-spooltail` wheel provides the async client. The optional native decoder accelerates selected replay reads.
 

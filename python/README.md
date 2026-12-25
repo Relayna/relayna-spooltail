@@ -2,6 +2,8 @@
 
 This async gRPC client supports Python 3.11 and later.
 
+Use [agent workflows](../docs/agents.md) in 1.6.0 to fan out child tasks, stream chunks, limit spending and register recovery actions.
+
 Use [verify_replay](../docs/execution.md#verify-a-completed-execution) in 1.5.0 to check a trusted handler against its completed log. Keep all I/O inside context operations.
 
 [Durable Python tasks](../docs/execution.md) in 1.4.0 add `@task`, step replay, timed retries, callbacks, approval and external effect reconciliation. The [report example](../examples/durable_task.py) simulates a lost provider response.
@@ -14,7 +16,7 @@ The 0.4.0 client adds [atomic checkpoint operations and effect reservations](../
 
 The 0.3.0 client adds `SpooltailCheckpointStore` for Relayna Bridge, `get_capabilities()` for discovery and `publish_progress(lease, status_topic, event)` for lease-checked updates. Follow the [TLS and checkpoint setup](../docs/clients.md#private-bridge-checkpoints) with the matching broker.
 
-## Install the 1.5.0 client from source
+## Install the 1.6.0 client from source
 
 From this checkout, run `uv pip install ./python` in the application environment. [Resume a Bridge job](../docs/bridge.md) with a private checkpoint or [connect a Relayna SDK 1.19.0 service](../docs/clients.md#authenticate-a-service). The older 0.1.0 wheel below predates these APIs.
 

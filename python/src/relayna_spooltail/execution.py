@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import grpc
@@ -95,12 +95,27 @@ class _Stop(BaseException):
 
 
 @dataclass(frozen=True, slots=True)
+class Budget:
+    """Per-execution limits. Charge tokens and micro-units before spending them."""
+
+    tokens: int | None = None
+    cost_micros: int | None = None
+    children: int | None = None
+
+    def __post_init__(self) -> None:
+        for limit in (self.tokens, self.cost_micros, self.children):
+            if limit is not None and (type(limit) is not int or limit < 0):
+                raise ValueError("budget values must be nonnegative integers")
+
+
+@dataclass(frozen=True, slots=True)
 class Task:
     service: str
     version: str
     handler: Handler
     retry: RetryPolicy
     timeout_ms: int
+    budget: Budget = Budget()
 
     def bind(
         self,
@@ -123,12 +138,13 @@ def task(
     version: str,
     retry: RetryPolicy = RetryPolicy(),
     timeout_ms: int = 86_400_000,
+    budget: Budget = Budget(),
 ) -> Callable[[Handler], Task]:
     """Define one versioned handler per service. Time starts on the first claim."""
     _name(service)
     _name(version)
     _positive(timeout_ms)
-    return lambda fn: Task(service, version, fn, retry, timeout_ms)
+    return lambda fn: Task(service, version, fn, retry, timeout_ms, budget)
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,7 +372,12 @@ class TaskContext:
                 "revision": 0,
                 "state": "ready",
                 "deadline_ms": _now() + w.definition.timeout_ms,
-                "execution": {"binding": binding, "steps": [], "failures": 0},
+                "execution": {
+                    "binding": binding,
+                    "steps": [],
+                    "failures": 0,
+                    "budget": asdict(w.definition.budget),
+                },
             }
             await self._publish("running")
         else:
@@ -365,6 +386,10 @@ class TaskContext:
         if self._log.get("binding") != binding:
             raise ReplayError("checkpoint belongs to another execution")
         self._steps = self._log["steps"]
+        self._log.setdefault("budget", asdict(w.definition.budget))
+        if "unwind" in self._log:
+            await self._unwind()
+            return
         try:
             await self._check()
             if self._log.get("retry_at", 0) > _now():
@@ -396,6 +421,32 @@ class TaskContext:
             else:
                 self._until = _now() + policy.delay(self._log["failures"])
                 self._log["retry_at"] = self._until
+
+        if (
+            self._terminal.get("failure")
+            and self._log.get("undo")
+            and self._terminal["failure"] != "outcome_unknown"
+        ):
+            # Never return to forward execution after choosing to compensate.
+            self._log["unwind"] = self._terminal
+            await self._publish("compensating")
+            await self._unwind()
+
+    async def _unwind(self) -> None:
+        undo = self._log["undo"]
+        while undo:
+            job = undo[-1]
+            event = await self._child_status(job, sent=job.get("sent", False))
+            job["sent"] = True
+            if event is None:
+                self._until = _now() + self._worker.poll_ms
+                return
+            if event["status"] != "completed":
+                self._fail("compensation_failed")
+                return
+            undo.pop()
+            await self._publish("compensating", operation=job["name"], child_id=job["id"])
+        self._terminal = self._log["unwind"]
 
     async def _check(self) -> None:
         if _now() >= self._state["deadline_ms"]:
@@ -436,7 +487,8 @@ class TaskContext:
         state = self._state
         state["revision"] += 1
         if self._until is not None:
-            remaining = min(self._until, state["deadline_ms"]) - _now()
+            wake = self._until if "unwind" in self._log else min(self._until, state["deadline_ms"])
+            remaining = wake - _now()
             await self._worker.store.checkpoint_and_defer(
                 self._lease,
                 self._key,
@@ -493,6 +545,99 @@ class TaskContext:
                 self._calling = False
             await self._save(entry, result)
         return json.loads(_encode(entry["result"]))
+
+    def _charge(self, **amounts: int) -> None:
+        usage = self._log.setdefault("usage", {})
+        updated = {k: usage.get(k, 0) + n for k, n in amounts.items()}
+        for key, total in updated.items():
+            limit = self._log["budget"][key]
+            if limit is not None and total > limit:
+                raise _Stop("budget_exceeded")
+        usage.update(updated)
+
+    async def charge(self, name: str, *, tokens: int = 0, cost_micros: int = 0) -> None:
+        """Reserve a named amount once, before the corresponding external operation."""
+        if any(type(n) is not int or n < 0 for n in (tokens, cost_micros)):
+            raise ValueError("charges must be nonnegative integers")
+        entry = await self._enter(name, "charge", [tokens, cost_micros])
+        if "result" not in entry:
+            self._charge(tokens=tokens, cost_micros=cost_micros)
+            await self._save(entry, None)
+
+    async def stream(self, name: str, chunk: Any) -> None:
+        """Append one public status chunk atomically with its replay marker."""
+        entry = await self._enter(name, "stream", chunk)
+        if "result" not in entry:
+            entry["result"] = None
+            await self._publish("streaming", operation=name, chunk=chunk)
+
+    def _job(self, name: str, child: Task, index: int, request: Any) -> dict[str, Any]:
+        key = _digest(self._worker.namespace, self._key, self._log["binding"], name, index)
+        return {
+            "id": "child-" + key,
+            "name": name,
+            "service": child.service,
+            "version": child.version,
+            "request": request,
+        }
+
+    async def _child_status(
+        self, job: dict[str, Any], *, sent: bool = False
+    ) -> dict[str, Any] | None:
+        client = self._worker.client
+        service = job["service"]
+        task_id = job["id"]
+        # Resend the exact durable intent after an ambiguous publish or a restart.
+        if not sent:
+            await client.publish(
+                service + ".tasks",
+                {
+                    "task_id": task_id,
+                    "event_id": "submit",
+                    "version": job["version"],
+                    "request": job["request"],
+                    "parent_id": self.task_id,
+                    "parent_service": self._worker.definition.service,
+                    "operation": job["name"],
+                },
+            )
+        row = await client.latest(service + ".status", task_id)
+        if row and row.event.get("status") in ("failed", "cancelled", "completed"):
+            return row.event
+        return None
+
+    async def child(self, name: str, child: Task, request: Any) -> Any:
+        """Wait for one independently leased child."""
+        return (await self.fan_out(name, child, [request]))[0]
+
+    async def fan_out(self, name: str, child: Task, requests: list[Any]) -> list[Any]:
+        """Dispatch a bounded batch and join in input order without holding a lease."""
+        if not isinstance(requests, list) or not 1 <= len(requests) <= 128:
+            raise ValueError("expected 1..128 child requests")
+        entry = await self._enter(name, "children", [child.service, child.version, requests])
+        if "result" not in entry:
+            jobs = [self._job(name, child, i, request) for i, request in enumerate(requests)]
+            if "ids" not in entry:
+                self._charge(children=len(jobs))
+                entry["ids"] = [job["id"] for job in jobs]
+                await self._publish("waiting_for_children", operation=name, child_ids=entry["ids"])
+            events = [await self._child_status(job, sent=entry.get("sent", False)) for job in jobs]
+            entry["sent"] = True
+            if None in events:
+                raise _Pause(_now() + self._worker.poll_ms)
+            if any(e["status"] != "completed" for e in events):
+                raise _Stop("child_failed")
+            await self._save(entry, [e["result"] for e in events])
+        return json.loads(_encode(entry["result"]))
+
+    async def compensate(self, name: str, child: Task, request: Any) -> None:
+        """Register an independent recovery task, run in reverse registration order."""
+        entry = await self._enter(name, "compensate", [child.service, child.version, request])
+        if "result" not in entry:
+            self._charge(children=1)
+            job = self._job(name, child, 0, json.loads(_encode(request)))
+            self._log.setdefault("undo", []).append(job)
+            await self._save(entry, None)
 
     async def sleep(self, name: str, delay_ms: int) -> None:
         """Release the lease until the original wall-clock deadline."""

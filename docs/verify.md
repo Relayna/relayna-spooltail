@@ -51,7 +51,7 @@ The TypeScript suite starts a protected release broker on a fresh loopback port.
 
 ## Durable execution
 
-Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. It also checks completed replay against the live history, rejects divergent handlers and counts provider calls. The [report walkthrough](execution.md) exercises the same path interactively.
+Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. It also checks completed replay against the live history, rejects divergent handlers and counts provider calls. It restarts during child joins and compensation and verifies stable budgets, ordered results and unique output chunks. The [report walkthrough](execution.md) exercises the same path interactively.
 
 ## Failover and restore
 

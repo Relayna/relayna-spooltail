@@ -8,7 +8,7 @@ Use the [TypeScript SDK and React hooks](typescript.md) to follow one task, subm
 
 ## Python client
 
-For 1.5.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
+For 1.6.0, run `uv pip install ./python` from this checkout in your application environment and follow the [Bridge walkthrough](bridge.md). For published versions, install the matching `relayna-spooltail` wheel from [GitHub Releases](https://github.com/Relayna/relayna-spooltail/releases). The [Python SDK quickstart](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md) shows how to install it into a Relayna environment and use the async gRPC client to publish and complete work. For saved-offset consumers, see [when to use the native decoder or a numeric projection](https://github.com/Relayna/relayna-spooltail/blob/main/python/README.md#choosing-a-replay-reader).
 
 For a native handler with automatic lease renewal and replay, see [Durable Python tasks](execution.md).
 
