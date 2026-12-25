@@ -2,7 +2,7 @@
 
 ## 2.0.0 - 2026-12-26
 
-[Run a three-voter cluster](docs/cluster.md) with one logical writer, majority persistence, automatic failover and catch-up. Cluster mode is experimental and uses bounded full-state images. The existing standalone and HA startup modes remain available. The broker, SDKs, CLI and chart move to 2.0.0.
+[Run a three-voter cluster](docs/cluster.md) with one logical writer, majority persistence, automatic failover and catch-up. Cluster replication streams changed blocks without a fixed state size ceiling. A stalled third voter can catch up while a healthy pair serves traffic. The earlier preview requires a coordinated offline upgrade. The existing standalone and HA startup modes remain available. The broker, SDKs, CLI and chart move to 2.0.0.
 
 - Inspect voter versions and accepted state with `cluster-status`. Check sync and capacity through the protected `/cluster` route.
 - Fence old work and stream ownership on election. Preserve consumer offsets and private provider reservations.

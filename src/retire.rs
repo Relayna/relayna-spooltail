@@ -342,6 +342,7 @@ impl Store {
         )?;
         tx.commit()?;
         self.packed.insert((partition, segment), 0);
+        self.dirty_segment(partition, segment);
         Ok(true)
     }
 }

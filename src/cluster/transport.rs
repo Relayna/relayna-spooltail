@@ -1,12 +1,14 @@
 //! One bounded mutual TLS exchange per request. The dedicated CA authenticates
 //! the three trusted voters. Every response must also match the addressed slot.
-use super::{Config, Node, Packet, image};
+use super::{Config, Node, Op, Packet, Stamp, Voter, image};
 use anyhow::{Result, ensure};
+use rusqlite::{Connection, OpenFlags};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::WebPkiClientVerifier,
 };
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -32,8 +34,6 @@ fn send(stream: &mut impl Write, packet: &Packet) -> Result<()> {
     let header = serde_json::to_vec(packet)?;
     stream.write_all(&u32::try_from(header.len())?.to_be_bytes())?;
     stream.write_all(&header)?;
-    stream.write_all(&u32::try_from(packet.data.len())?.to_be_bytes())?;
-    stream.write_all(&packet.data)?;
     stream.flush()?;
     Ok(())
 }
@@ -45,13 +45,16 @@ fn read(stream: &mut impl Read) -> Result<Packet> {
     ensure!(n <= 4096, "invalid header size");
     let mut header = vec![0; n];
     stream.read_exact(&mut header)?;
-    let mut packet: Packet = serde_json::from_slice(&header)?;
-    stream.read_exact(&mut size)?;
-    let n = u32::from_be_bytes(size) as usize;
-    ensure!(n <= image::LIMIT, "invalid payload size");
-    packet.data.resize(n, 0);
-    stream.read_exact(&mut packet.data)?;
-    Ok(packet)
+    Ok(serde_json::from_slice(&header)?)
+}
+
+fn verified(stream: &mut impl Read, id: usize, q: &Packet) -> Result<Packet> {
+    let r = read(stream)?;
+    ensure!(
+        r.id == id && r.domain == q.domain && r.op == q.op,
+        "wrong voter"
+    );
+    Ok(r)
 }
 
 impl Transport {
@@ -82,32 +85,123 @@ impl Transport {
 }
 
 impl Transport {
-    pub(super) fn request(
+    fn connect(
         &self,
         address: std::net::SocketAddr,
-        id: usize,
-        request: &Packet,
-    ) -> Result<Packet> {
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
         let tcp = socket(TcpStream::connect_timeout(
             &address,
             Duration::from_millis(300),
         )?)?;
-        let mut tls = StreamOwned::new(
+        Ok(StreamOwned::new(
             ClientConnection::new(self.client.clone(), address.ip().into())?,
             tcp,
-        );
-        send(&mut tls, request)?;
-        let reply = read(&mut tls)?;
-        ensure!(
-            reply.id == id && reply.domain == request.domain && reply.op == request.op,
-            "wrong voter"
-        );
-        Ok(reply)
+        ))
+    }
+
+    pub(super) fn request(
+        &self,
+        address: std::net::SocketAddr,
+        id: usize,
+        q: &Packet,
+    ) -> Result<Packet> {
+        // Election rounds collect both responses. Bound each control
+        // exchange below the stagger between candidates so a paused slot
+        // cannot make both healthy voters campaign at the same time.
+        let mut tls = self.connect(address)?;
+        let timeout = Some(Duration::from_millis(300));
+        tls.sock.set_read_timeout(timeout)?;
+        tls.sock.set_write_timeout(timeout)?;
+        send(&mut tls, q)?;
+        verified(&mut tls, id, q)
     }
 }
+
+pub(super) type Job = (Packet, Stamp, Sender<u64>);
+
 impl Node {
-    pub(super) fn exchange(&self, id: usize, request: &Packet) -> Result<Packet> {
-        self.tls.request(self.config.peers[id], id, request)
+    // One bounded worker per remote slot. If a transfer is still running,
+    // a future probe coalesces missed writes using the changed-block index.
+    pub(super) fn workers(self: &Arc<Self>) -> Vec<SyncSender<Job>> {
+        (0..3)
+            .filter(|&id| id != self.config.node)
+            .map(|id| {
+                let (tx, rx) = sync_channel::<Job>(1);
+                let node = self.clone();
+                thread::spawn(move || {
+                    while let Ok((q, base, reply)) = rx.recv() {
+                        match node.sync(id, &q, base) {
+                            Ok(bytes) => {
+                                let _ = reply.send(bytes);
+                            }
+                            Err(err) => {
+                                let previous = node.failures[id]
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if previous == 0 || previous.is_power_of_two() {
+                                    eprintln!("voter {id} sync failed: {err:#}");
+                                }
+                            }
+                        }
+                    }
+                });
+                tx
+            })
+            .collect()
+    }
+
+    // A WAL reader pins this exact version without holding the vote lock
+    // across slow network writes. A superseded job is safe to discard.
+    fn stream(&self, q: &Packet, after: Stamp, out: impl Write) -> Result<u64> {
+        let mut db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let state = tx.query_row("SELECT promise,ballot,seq FROM voter", [], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?;
+        ensure!(state == (q.promise, q.stamp), "transfer superseded");
+        image::send(&tx, after, out)
+    }
+
+    fn sync(&self, id: usize, q: &Packet, base: Stamp) -> Result<u64> {
+        let mut tls = self.tls.connect(self.config.peers[id])?;
+        send(&mut tls, q)?;
+        let mut r = verified(&mut tls, id, q)?;
+        let mut bytes = 0;
+        if !r.ok && r.promise <= q.promise && r.stamp < q.stamp {
+            let full = r.stamp != base && r.stamp.0 != q.stamp.0;
+            tls.write_all(&[u8::from(full)])?;
+            bytes = self.stream(
+                q,
+                if full { (0, 0) } else { r.stamp },
+                std::io::BufWriter::new(&mut tls),
+            )?;
+            r = verified(&mut tls, id, q)?;
+        }
+        ensure!(
+            r.ok && r.promise == q.promise && r.stamp == q.stamp && r.bytes == q.bytes,
+            "vote rejected"
+        );
+        Ok(bytes)
+    }
+
+    pub(super) fn exchange(&self, id: usize, q: &Packet) -> Result<Packet> {
+        if q.op != Op::Fetch {
+            return self.tls.request(self.config.peers[id], id, q);
+        }
+        let mut tls = self.tls.connect(self.config.peers[id])?;
+        send(&mut tls, q)?;
+        let r = verified(&mut tls, id, q)?;
+        ensure!(
+            r.ok && r.stamp == q.stamp && r.promise == q.promise,
+            "recovery source changed"
+        );
+        let mut voter = self.voter.lock().unwrap();
+        let (promise, stamp) = voter.state()?;
+        ensure!(
+            promise == q.promise && stamp < r.stamp,
+            "candidate superseded"
+        );
+        voter.receive(&r, true, &mut tls)?;
+        Ok(r)
     }
     pub(super) fn listen(self: &Arc<Self>) -> Result<()> {
         let listener = TcpListener::bind(self.config.peers[self.config.node])?;
@@ -131,7 +225,51 @@ impl Node {
             request.domain == self.domain && request.id < 3,
             "wrong cluster"
         );
-        let reply = self.apply(&request)?;
-        send(&mut tls, &reply)
+        let mut reply = self.apply(&request)?;
+        send(&mut tls, &reply)?;
+        if request.op == Op::Fetch && reply.ok {
+            // The candidate can take longer than an election timeout to
+            // fetch a large state. Suppress our own election during the copy.
+            let mut voter = self.voter.lock().unwrap();
+            self.stream(&request, (0, 0), std::io::BufWriter::new(&mut tls))?;
+            voter.contact = std::time::Instant::now();
+        }
+        if request.op == Op::Sync
+            && !reply.ok
+            && reply.promise <= request.promise
+            && reply.stamp < request.stamp
+        {
+            ensure!(
+                request.promise == request.stamp.0 && request.stamp.1 > 0,
+                "invalid stamp"
+            );
+            let mut mode = [0];
+            tls.read_exact(&mut mode)?;
+            ensure!(mode[0] <= 1, "invalid transfer mode");
+            let mut voter = self.voter.lock().unwrap();
+            ensure!(
+                voter.state()? == (reply.promise, reply.stamp),
+                "base changed"
+            );
+            voter.receive(&request, mode == [1], &mut tls)?;
+            reply.stamp = request.stamp;
+            reply.promise = request.promise;
+            reply.bytes = request.bytes;
+            reply.ok = true;
+            send(&mut tls, &reply)?;
+        }
+        Ok(())
+    }
+}
+
+impl Voter {
+    pub(super) fn receive(&mut self, q: &Packet, full: bool, input: impl Read) -> Result<()> {
+        let tx = self.db.transaction()?;
+        image::receive(&tx, q.stamp, full, input)?;
+        ensure!(image::size(&tx)? == q.bytes, "replica size mismatch");
+        Self::accept(&tx, q.promise, q.stamp)?;
+        tx.commit()?;
+        self.contact = std::time::Instant::now();
+        Ok(())
     }
 }

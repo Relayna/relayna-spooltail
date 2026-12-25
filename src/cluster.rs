@@ -1,5 +1,5 @@
 //! Fixed three-voter, single-writer replicated register. A ballot belongs to
-//! one slot, and proposals within it form a serial chain of complete images.
+//! one slot, and proposals within it form a serial chain of accepted states.
 //! Each prepare quorum intersects every earlier write quorum. Copy its newest
 //! accepted image before serving, even if that write's response was lost.
 mod image;
@@ -11,7 +11,7 @@ use crate::{Broker, Store, access::Access, ha, replica};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{
     fs::{self, File},
     net::SocketAddr,
@@ -35,12 +35,16 @@ struct Config {
 #[derive(Copy, Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 enum Op {
     Status,
+    PreVote,
     Prepare,
-    Accept,
-    Probe,
+    Sync,
+    Fetch,
 }
 
-#[derive(Serialize, Deserialize)]
+type Stamp = (i64, i64);
+const QUIET_PERIOD: Duration = Duration::from_millis(2500);
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Packet {
     domain: String,
     id: usize,
@@ -49,8 +53,7 @@ struct Packet {
     stamp: (i64, i64),
     ok: bool,
     version: String,
-    #[serde(skip)]
-    data: Vec<u8>,
+    bytes: i64,
 }
 
 struct Voter {
@@ -63,6 +66,8 @@ struct Node {
     domain: String,
     tls: transport::Transport,
     voter: Mutex<Voter>,
+    path: PathBuf,
+    failures: [AtomicUsize; 3],
     _lock: File,
 }
 
@@ -70,7 +75,11 @@ pub(crate) struct Leader {
     node: Arc<Node>,
     ballot: i64,
     sequence: Mutex<i64>,
-    bytes: AtomicUsize,
+    base: Stamp,
+    preparing: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    workers: Vec<std::sync::mpsc::SyncSender<transport::Job>>,
+    last_delta: AtomicU64,
+    bytes: AtomicU64,
 }
 
 impl Node {
@@ -86,7 +95,7 @@ impl Node {
         );
         let tenant = access.tenant().context("cluster requires broker access")?;
         // Wire/storage compatibility is explicit, independent of patch versions.
-        let domain = serde_json::to_string(&(1, &config.cluster, tenant, peers))?;
+        let domain = serde_json::to_string(&(2, &config.cluster, tenant, peers))?;
         let tls = transport::Transport::new(&config)?;
         if init {
             fs::create_dir_all(root)?;
@@ -104,24 +113,30 @@ impl Node {
         lock.try_lock().context("voter already running")?;
         let path = root.join("quorum.sqlite");
         ensure!(init || path.is_file(), "missing voter database");
-        let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")?;
+        let mut db = Connection::open(&path)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         if init {
             // Older single-volume binaries already refuse directories carrying
             // this marker. A voter is never a directly usable broker volume.
             File::create_new(root.join("replica.json"))?.sync_all()?;
-            db.execute_batch(
+            let tx = db.transaction()?;
+            tx.execute_batch(image::SCHEMA)?;
+            tx.execute_batch(
                 "CREATE TABLE voter(
                 id INTEGER PRIMARY KEY, domain TEXT, promise INTEGER,
-                ballot INTEGER, seq INTEGER, image BLOB, checksum INTEGER,
+                ballot INTEGER, seq INTEGER,
                 workspace TEXT
             );",
             )?;
-            db.execute(
-                "INSERT INTO voter VALUES(?,?,0,0,0,x'',0,NULL)",
+            tx.execute(
+                "INSERT INTO voter VALUES(?,?,0,0,0,NULL)",
                 params![config.node as i64, domain],
             )?;
+            tx.commit()?;
             File::open(root)?.sync_all()?;
+        } else {
+            let old = serde_json::to_string(&(1, &config.cluster, tenant, peers))?;
+            image::upgrade(&mut db, config.node as i64, &old, &domain)?;
         }
         let valid: bool = db.query_row(
             "SELECT id=? AND domain=? AND promise>=ballot FROM voter",
@@ -133,12 +148,18 @@ impl Node {
             db,
             contact: Instant::now(),
         };
-        voter.image()?;
+        image::install(&voter.db, None)?;
+        ensure!(
+            (voter.state()?.1 == (0, 0)) == (image::size(&voter.db)? == 0),
+            "invalid empty voter"
+        );
         Ok(Self {
             config,
             domain,
             tls,
             voter: Mutex::new(voter),
+            path,
+            failures: Default::default(),
             _lock: lock,
         })
     }
@@ -151,7 +172,7 @@ impl Node {
             promise,
             stamp: (0, 0),
             ok: false,
-            data: Vec::new(),
+            bytes: 0,
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -163,6 +184,11 @@ impl Node {
         let (promise, stamp) = voter.state()?;
         let mut reply = self.packet(q.op, promise);
         reply.stamp = stamp;
+        reply.bytes = image::size(&voter.db)?;
+        if q.op == Op::PreVote {
+            reply.ok = voter.contact.elapsed() >= QUIET_PERIOD;
+            return Ok(reply);
+        }
         if q.op != Op::Status {
             ensure!(
                 q.promise % 3 == q.id as i64 && q.promise >= 3,
@@ -170,25 +196,17 @@ impl Node {
             );
         }
         match q.op {
-            Op::Prepare if q.promise > promise => {
+            // Recheck under the vote lock. A heartbeat or another successful
+            // prepare can arrive while our pre-vote is waiting on a slow peer.
+            // A delayed campaign must not supersede that new leader.
+            Op::Prepare if q.promise > promise && voter.contact.elapsed() >= QUIET_PERIOD => {
                 voter
                     .db
                     .execute("UPDATE voter SET promise=?", [q.promise])?;
-                reply.data = voter.image()?;
             }
-            Op::Accept
-                if q.promise >= promise
-                    && q.stamp.0 == q.promise
-                    && q.stamp > stamp
-                    && !q.data.is_empty() =>
-            {
-                voter.db.execute(
-                    "UPDATE voter SET promise=?1,ballot=?1,seq=?2,image=?3,checksum=?4",
-                    params![q.promise, q.stamp.1, q.data, crc32fast::hash(&q.data)],
-                )?;
-                reply.stamp = q.stamp;
-            }
-            Op::Probe if q.promise == promise && q.stamp == stamp => {}
+            Op::Prepare if q.promise == promise => {}
+            Op::Sync if q.promise == promise && q.stamp == stamp && q.stamp.0 == promise => {}
+            Op::Fetch if q.promise == promise && q.stamp == stamp => {}
             Op::Status => {
                 reply.ok = true;
                 return Ok(reply);
@@ -214,7 +232,7 @@ impl Node {
         })
     }
 
-    fn elect(self: &Arc<Self>) -> Result<(Arc<Leader>, Vec<u8>)> {
+    fn elect(self: &Arc<Self>) -> Result<Arc<Leader>> {
         let mut highest = 0;
         let delay = Duration::from_millis(3200 + self.config.node as u64 * 500);
         loop {
@@ -225,6 +243,16 @@ impl Node {
                     continue;
                 }
                 highest = highest.max(voter.state()?.0);
+            }
+            // An isolated replica must not inflate its promise or disturb
+            // a healthy pair when connectivity returns.
+            let votes = self.peers(&self.packet(Op::PreVote, 0));
+            if !votes.iter().any(|r| r.ok) {
+                thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            for r in votes {
+                highest = highest.max(r.promise);
             }
             let ballot = (highest / 3 + 1) * 3 + self.config.node as i64;
             let q = self.packet(Op::Prepare, ballot);
@@ -242,16 +270,36 @@ impl Node {
                     }
                 }
             }
-            if majority {
-                return Ok((
-                    Arc::new(Leader {
-                        node: self.clone(),
-                        ballot,
-                        sequence: Mutex::new(0),
-                        bytes: AtomicUsize::new(0),
-                    }),
-                    best.data,
-                ));
+            if majority && highest == ballot {
+                // Retain promises during a long fetch, restore or recovery scan.
+                // These requests never authorize a read or count as accepts.
+                let node = self.clone();
+                let (stop, wait) = std::sync::mpsc::channel::<()>();
+                thread::spawn(move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        wait.recv_timeout(Duration::from_millis(500))
+                    {
+                        node.peers(&q);
+                    }
+                });
+                if best.id != self.config.node {
+                    let mut fetch = self.packet(Op::Fetch, ballot);
+                    fetch.stamp = best.stamp;
+                    if let Err(err) = self.exchange(best.id, &fetch) {
+                        eprintln!("cluster recovery retry: {err:#}");
+                        continue;
+                    }
+                }
+                return Ok(Arc::new(Leader {
+                    workers: self.workers(),
+                    node: self.clone(),
+                    ballot,
+                    base: best.stamp,
+                    sequence: Mutex::new(0),
+                    last_delta: AtomicU64::new(0),
+                    bytes: AtomicU64::new(0),
+                    preparing: Mutex::new(Some(stop)),
+                }));
             }
         }
     }
@@ -265,60 +313,64 @@ impl Voter {
                 Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
             })?)
     }
-    fn image(&self) -> Result<Vec<u8>> {
-        let (bytes, crc): (Vec<u8>, u32) =
-            self.db
-                .query_row("SELECT image,checksum FROM voter", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
-        ensure!(
-            crc32fast::hash(&bytes) == crc,
-            "voter image checksum mismatch"
-        );
-        Ok(bytes)
+    fn accept(db: &Connection, promise: i64, stamp: Stamp) -> Result<()> {
+        db.execute(
+            "UPDATE voter SET promise=?,ballot=?,seq=?",
+            params![promise, stamp.0, stamp.1],
+        )?;
+        Ok(())
     }
 }
 
 impl Leader {
-    // Also a read barrier. A superseded leader cannot answer from a stale
-    // local cache. Repair returning voters without assigning a new sequence.
-    fn replicate(&self, sequence: &mut i64, image: Option<(Vec<u8>, usize)>) -> Result<()> {
-        let node = &self.node;
-        let mut q = node.packet(Op::Probe, self.ballot);
-        if let Some((data, size)) = image {
-            self.bytes.store(size, Ordering::Relaxed);
-            *sequence += 1;
-            q.op = Op::Accept;
-            q.data = data;
-        }
-        q.stamp = (self.ballot, *sequence);
-        ensure!(node.apply(&q)?.ok, "leader superseded");
-        let replies = node.peers(&q);
-        let mut majority = replies.iter().any(|p| p.ok);
-        for peer in replies
-            .iter()
-            .filter(|p| !p.ok && p.promise <= self.ballot && p.stamp < q.stamp)
+    // Each job has a private reply channel. Late replies cannot authorize
+    // a later operation, even for successive reads at the same stamp.
+    fn replicate(&self, sequence: &mut i64, store: Option<&mut Store>) -> Result<()> {
+        let mut q = self.node.packet(Op::Sync, self.ballot);
         {
-            q.op = Op::Accept;
-            q.data = node.voter.lock().unwrap().image()?;
-            majority |= node.exchange(peer.id, &q).is_ok_and(|r| r.ok);
+            let mut voter = self.node.voter.lock().unwrap();
+            let (promise, stamp) = voter.state()?;
+            let expected = if *sequence == 0 {
+                self.base
+            } else {
+                (self.ballot, *sequence)
+            };
+            ensure!(
+                promise == self.ballot && stamp == expected,
+                "leader superseded"
+            );
+            if let Some(s) = store {
+                *sequence += 1;
+                let next = (self.ballot, *sequence);
+                let tx = voter.db.transaction()?;
+                image::capture(&tx, s, next)?;
+                Voter::accept(&tx, self.ballot, next)?;
+                tx.commit()?;
+            }
+            voter.contact = Instant::now();
+            q.stamp = (self.ballot, *sequence);
+            q.bytes = image::size(&voter.db)?;
+            self.bytes.store(q.bytes.try_into()?, Ordering::Relaxed);
         }
-        ensure!(majority, "no majority");
+        let (sender, rx) = std::sync::mpsc::channel();
+        for worker in &self.workers {
+            let _ = worker.try_send((q.clone(), self.base, sender.clone()));
+        }
+        drop(sender);
+        let bytes = rx.recv().context("no majority")?;
+        if bytes > 0 {
+            self.last_delta.store(bytes, Ordering::Relaxed);
+        }
         Ok(())
     }
 
-    pub(crate) fn near_limit(&self) -> bool {
-        self.bytes.load(Ordering::Relaxed) >= image::LIMIT * 3 / 4
-    }
-
     pub(crate) fn activate(self: &Arc<Self>, store: &mut Store) -> Result<()> {
+        store.enable_replication()?;
         let tx = store.db.transaction()?;
         replica::fence_attempts(&tx)?;
         tx.commit()?;
-        self.replicate(
-            &mut self.sequence.lock().unwrap(),
-            Some(image::capture(store)?),
-        )?;
+        self.replicate(&mut self.sequence.lock().unwrap(), Some(store))?;
+        self.preparing.lock().unwrap().take();
         let leader = self.clone();
         thread::spawn(move || {
             loop {
@@ -360,11 +412,9 @@ impl Broker {
         let mut seq = leader.sequence.lock().unwrap();
         let before = self.store.lock().unwrap().db.total_changes();
         let result = operation();
-        let store = self.store.lock().unwrap();
-        // Appends may use the separate single-journal index connection.
-        let image =
-            (append || before != store.db.total_changes()).then(|| fence(image::capture(&store)));
-        fence(leader.replicate(&mut seq, image));
+        let mut store = self.store.lock().unwrap();
+        let changed = append || before != store.db.total_changes();
+        fence(leader.replicate(&mut seq, changed.then_some(&mut store)));
         result
     }
 }
@@ -396,8 +446,8 @@ pub(crate) async fn inspect(
                     "sequence": current.1,
                     "in_sync": synced,
                     "image_bytes": leader.bytes.load(Ordering::Relaxed),
-                    "image_limit_bytes": image::LIMIT,
-                    "admission_limited": leader.near_limit()
+                    "last_transfer_bytes": leader.last_delta.load(Ordering::Relaxed),
+                    "sync_failures": node.failures.each_ref().map(|count|count.load(Ordering::Relaxed))
                 }))
             })
             .await?,
@@ -414,7 +464,7 @@ pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Resu
     if cmd == "cluster-status" {
         let tls = transport::Transport::new(&config)?;
         let domain = serde_json::to_string(&(
-            1,
+            2,
             &config.cluster,
             access.tenant().context("cluster requires broker access")?,
             config.peers,
@@ -429,11 +479,11 @@ pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Resu
                 stamp: (0, 0),
                 ok: false,
                 version: String::new(),
-                data: vec![],
+                bytes: 0,
             };
             let reply = tls.request(*addr, id, &request).ok().map(|p| {
                 serde_json::json!({
-                    "id":p.id, "version":p.version, "promise":p.promise, "stamp":p.stamp
+                    "id":p.id, "version":p.version, "promise":p.promise, "stamp":p.stamp, "image_bytes":p.bytes
                 })
             });
             members.push(reply);
@@ -446,7 +496,7 @@ pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Resu
         return Ok(None);
     }
     node.listen()?;
-    let (leader, data) = node.elect()?;
+    let leader = node.elect()?;
     // A previous process may have died after a speculative local commit.
     // Only the durable voter image can be used to reconstruct the cache.
     let workspace = tempfile::Builder::new()
@@ -471,6 +521,6 @@ pub(crate) fn start(cmd: &str, file: &str, root: &Path, access: &Access) -> Resu
         let name = workspace.path().file_name().unwrap().to_str().unwrap();
         voter.db.execute("UPDATE voter SET workspace=?", [name])?;
     }
-    image::install(workspace.path(), &data)?;
+    image::install(&node.voter.lock().unwrap().db, Some(workspace.path()))?;
     Ok(Some(Active { leader, workspace }))
 }

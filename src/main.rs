@@ -238,14 +238,6 @@ async fn publish_frame(
                     // A request for an unknown task must not pick its initial partition.
                     store.task_partition(&task)?;
                 }
-                if intent.is_none()
-                    && frame.completion.is_none()
-                    && frame.progress.is_none()
-                    && b.leader.as_ref().is_some_and(|l| l.near_limit())
-                    && store.existing_event(&frame)?.is_none()
-                {
-                    return Err(store::Problem::Capacity.into());
-                }
                 if !cancellation
                     && (store.space.reserve > 0 || store.space.limit > 0)
                     && frame.completion.is_none()

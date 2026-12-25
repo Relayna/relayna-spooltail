@@ -106,6 +106,8 @@ jobs:
 
       - name: Check provider recovery after quorum failover
         run: uv run --project python --locked --no-editable python tests/cluster_execution.py
+      - name: Check large replication, stalled voter and failover
+        run: uv run --project python --locked --no-editable python tests/cluster_large.py
 
       - name: Test TypeScript client and React hooks against the release broker
         working-directory: typescript

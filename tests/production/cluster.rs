@@ -391,6 +391,9 @@ async fn quorum_failover_catchup_and_isolation() -> Result<()> {
     // Re-form a majority without the isolated writer. One disk is behind
     // and the other is the sole surviving copy of the last acknowledged event.
     nodes[next] = launch(next)?;
+    // Give the stale disk the first campaign, even if its slot has the
+    // longest timeout. It must fetch the higher stamp before it can serve.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     nodes[other] = launch(other)?;
     let recovered = serving(&client, &urls).await?;
     let latest = |task: &str| {

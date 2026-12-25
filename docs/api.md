@@ -4,7 +4,7 @@ Use the [local broker](quickstart.md) at `http://127.0.0.1:22473`. Paths below a
 
 With [broker access enabled](recovery.md#isolate-a-tenant), send the operator key as `Authorization: Bearer <key>` for HTTP, SSE and WebSocket upgrades. Missing, invalid or repeated credentials return HTTP 401. The signed wake route uses its own service secret. The [empty health probes](operations.md) are public. Keep HTTP behind a TLS gateway or on loopback.
 
-In [cluster mode](cluster.md#check-cluster-health), operators can read `GET /cluster` for the current leader, synchronized voters and state image size.
+In [cluster mode](cluster.md#check-cluster-health), operators can read `GET /cluster` for the current leader, synchronized voters, logical replicated bytes, last transfer size and cumulative sync failures by voter.
 
 ## Queue registration
 

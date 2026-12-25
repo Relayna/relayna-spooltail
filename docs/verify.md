@@ -55,7 +55,9 @@ Run `uv run --project python --locked --no-editable python tests/execution_accep
 
 ## Three-member replication
 
-Run `cargo test --locked --all-features --test production cluster::` for TLS voter initialization, catch-up, leader loss, lease fencing, feedback seals, placement, stream checkpoints, a rolling restart and quorum loss during live delivery. Then build the release broker and run `uv run --project python --locked --no-editable python tests/cluster_execution.py`. That test kills the writer after dispatch and checks that the replacement reconciles the original provider key exactly once. These process tests use separate loopback ports and temporary volumes. They do not certify mixed-version storage compatibility or performance on a real network.
+Run `cargo test --locked --all-features --test production cluster::` for TLS voter initialization, catch-up, leader loss, lease fencing, feedback seals, placement, stream checkpoints, a rolling restart and quorum loss during live delivery. Then build the release broker and run `uv run --project python --locked --no-editable python tests/cluster_execution.py`. That test kills the writer after dispatch and checks that the replacement reconciles the original provider key exactly once.
+
+Run `uv run --project python --locked --no-editable python tests/cluster_large.py` on Unix with several GiB of disposable disk space. It stalls a peer, writes more than 256 MiB of state and checks the transfer size of a small write. The test kills a receiver mid-transfer and verifies its disk still has the earlier sequence. It then checks catch-up, kills the leader, verifies the first and last payloads and publishes through the new leader. A second handoff verifies that a paused leader exits when it resumes. These process tests use separate loopback ports and temporary volumes. They do not certify mixed-version storage compatibility or performance on a real network.
 
 ## Failover and restore
 

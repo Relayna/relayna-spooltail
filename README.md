@@ -6,7 +6,7 @@ Spooltail is a single-writer Rust broker for durable work queues and replayable 
 
 ## What's new in 2.0.0
 
-[Run an experimental three-member cluster](docs/cluster.md) with majority commits, automatic leader election, mutual TLS and rolling restart checks. This mode replicates complete state images up to 256 MiB and targets small deployments. Standalone and storage-fenced HA remain available.
+[Run a three-member cluster](docs/cluster.md) with majority commits, automatic leader election and mutual TLS. Voters stream changed blocks and automatically catch up after a restart. There is no fixed replication image size limit. Standalone and storage-fenced HA remain available.
 
 ## Agent workflows in 1.6.0
 
