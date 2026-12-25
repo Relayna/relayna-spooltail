@@ -1,0 +1,7 @@
+# Layer on values-production.yaml. Supply cluster, Secret, independent
+# replicaClaim and a replicated CSI storage class. See docs/ha.md.
+ha:
+  enabled: true
+  dataSubdirectory: broker
+  replicaIntervalSeconds: 300
+  replicaKeep: 3

@@ -228,6 +228,7 @@ impl Drop for WriteTicket {
 }
 
 pub struct Store {
+    pub(crate) ha: Option<crate::ha::Writer>,
     pub(crate) activity: Option<crate::operations::Activity>,
     pub(crate) claim_waiters: crate::claim_wait::ClaimWaiters,
     pub(crate) db: Connection,
@@ -447,9 +448,34 @@ impl Store {
         access: &crate::access::Access,
         standby: bool,
     ) -> Result<Self> {
+        let role = if standby {
+            crate::ha::Mode::Standby
+        } else {
+            crate::ha::Mode::Normal
+        };
+        Self::open_as(dir, requested, access, role)
+    }
+
+    pub(crate) fn open_as(
+        dir: &Path,
+        requested: Option<&str>,
+        access: &crate::access::Access,
+        role: crate::ha::Mode<'_>,
+    ) -> Result<Self> {
+        use crate::ha::Mode;
+        let standby = matches!(role, Mode::Standby | Mode::Candidate(_));
+        if matches!(role, Mode::Normal | Mode::Init(_)) {
+            crate::ha::check_layout(dir)?;
+        }
+        if !matches!(role, Mode::Normal) {
+            ensure!(
+                access.tenant().is_some(),
+                "standby or HA requires broker access and an existing volume"
+            );
+        }
         if standby {
             ensure!(
-                access.tenant().is_some() && dir.join("index.sqlite").is_file(),
+                dir.join("index.sqlite").is_file(),
                 "standby requires broker access and an existing volume"
             );
         } else {
@@ -471,13 +497,15 @@ impl Store {
             lock.try_lock()
                 .context("data directory already in use or locking unsupported")?;
         }
+        let started = std::time::Instant::now();
         let database = dir.join("index.sqlite");
         let mut db = if standby {
             Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
         } else {
             Connection::open(database)?
         };
-        access.bind_volume(&db, standby)?;
+        role.check(&db)?;
+        access.bind_volume(&db, standby || matches!(role, Mode::Restore(_)))?;
         db.execute_batch(SCHEMA)?;
         crate::feedback::init(&db)?;
         let enabled = partition_index::enabled(&db)?;
@@ -535,9 +563,18 @@ impl Store {
         };
         crate::bridge::recover(&mut db)?;
         packing::recover(dir, &partitions, &packed)?;
-        if standby {
-            crate::replica::fence(&mut db)?;
-        }
+        let ha = if standby {
+            let tx = db.transaction()?;
+            crate::replica::fence_attempts(&tx)?;
+            let active = match role {
+                Mode::Candidate(id) => Some(crate::ha::promote(&tx, id, started)?),
+                _ => None,
+            };
+            tx.commit()?;
+            active
+        } else {
+            None
+        };
         let single_journal_index = if !want_split && partitions.as_slice() == [0] {
             let index = Connection::open(dir.join("index.sqlite"))?;
             let mode: String = index.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
@@ -554,6 +591,7 @@ impl Store {
             db,
             dir: dir.to_owned(),
             live: Default::default(),
+            ha,
             activity: None,
             claim_waiters: Default::default(),
             single_journal_index,

@@ -9,7 +9,7 @@ metadata:
   {{- end }}
 spec:
   accessModes:
-    - ReadWriteOnce
+    - {{ ternary "ReadWriteOncePod" "ReadWriteOnce" ((.Values.ha | default dict).enabled | default false) }}
   {{- with .Values.persistence.storageClassName }}
   storageClassName: {{ . | quote }}
   {{- end }}

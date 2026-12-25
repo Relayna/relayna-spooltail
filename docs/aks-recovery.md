@@ -2,6 +2,8 @@
 
 The [AKS profile](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/aks/values-aks-zrs.yaml) runs one broker against one persistent volume. [Azure Disk ZRS](https://learn.microsoft.com/en-us/azure/reliability/reliability-storage-disk) synchronously replicates the disk across three zones in one region. After node loss, Kubernetes can schedule a replacement and the Azure Disk CSI driver can reattach the same disk in another zone. **Expect downtime** during eviction, detach, attach and broker recovery. This provides storage replication only. There is no broker consensus, standby reader, cross-region recovery or guaranteed recovery time.
 
+For [automatic single-writer recovery and verified copies](ha.md), check the CSI fencing and access mode requirements before choosing a class. The base AKS profile below uses ordinary single-node startup.
+
 ## Fresh installation
 
 Run the chart commands from the repository root with Helm and kubectl. Confirm your cluster context, namespace and permission to provision billable storage before proceeding. Use an AKS cluster with [Azure Disk CSI](https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk), Premium ZRS support in its region, disk quota and spare Linux amd64 capacity across zones. Benchmark journal sync latency and size both the disk and resource requests for your workload. The profile starts at 32 GiB, 250m CPU and 256 MiB of memory.

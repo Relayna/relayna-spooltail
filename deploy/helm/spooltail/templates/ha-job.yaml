@@ -1,0 +1,77 @@
+{{- $ha := .Values.ha | default (dict "enabled" false "operation" "serve") }}
+{{- if and $ha.enabled (ne $ha.operation "serve") }}
+{{- $restore := eq $ha.operation "restore" }}
+{{- if and $restore (or (not $ha.restore.sourceFenced) (empty $ha.restore.snapshot) (empty $ha.restore.sha256) (empty $ha.dataSubdirectory)) }}
+{{- fail "restore requires ha.dataSubdirectory, a trusted snapshot and sha256, and explicit sourceFenced confirmation" }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-{{ $ha.operation }}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: offline
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $restore }}
+          args:
+            - restore-ha
+            - {{ $ha.cluster | quote }}
+            - {{ printf "/replicas/%s" $ha.restore.snapshot | quote }}
+            - {{ $ha.restore.sha256 | quote }}
+            - {{ $ha.restore.maxAgeSeconds | quote }}
+            - --source-fenced
+          {{- else }}
+          args: ["ha-init", {{ $ha.cluster | quote }}]
+          {{- end }}
+          env:
+            - name: SPOOLTAIL_DATA
+              value: {{ ternary "/data/broker" "/data" (eq $ha.dataSubdirectory "broker") }}
+            - name: SPOOLTAIL_ACCESS_FILE
+              value: /etc/spooltail/bridge/access.json
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: bridge, mountPath: /etc/spooltail/bridge, readOnly: true}
+            {{- if $restore }}
+            - {name: replicas, mountPath: /replicas, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" .Release.Name) | quote }}
+        - name: bridge
+          secret:
+            secretName: {{ .Values.bridgeSecretName | quote }}
+            defaultMode: 288
+            items:
+              - {key: access.json, path: access.json}
+        {{- if $restore }}
+        - name: replicas
+          persistentVolumeClaim:
+            claimName: {{ .Values.replicaClaim | quote }}
+            readOnly: true
+        {{- end }}
+{{- end }}

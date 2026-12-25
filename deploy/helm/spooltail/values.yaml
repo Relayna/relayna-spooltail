@@ -25,6 +25,21 @@ brokerAccess: false
 # Existing separate claim for operator snapshots. Requires brokerAccess.
 replicaClaim: ""
 
+# Use values-production.yaml and values-ha.yaml for a new HA release.
+# Enrollment and restore are explicit offline Jobs, never startup actions.
+ha:
+  enabled: false
+  cluster: ""
+  operation: serve
+  dataSubdirectory: ""
+  replicaIntervalSeconds: 300
+  replicaKeep: 3
+  restore:
+    snapshot: ""
+    sha256: ""
+    maxAgeSeconds: 3600
+    sourceFenced: false
+
 # Opt in only on a trusted network. Keep the operator HTTP listener private.
 dashboard:
   enabled: false

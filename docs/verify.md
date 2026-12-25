@@ -45,6 +45,12 @@ uv run --project python --locked --no-editable python tests/python_sdk_acceptanc
 
 Regenerating the Python gRPC bindings should leave `git status` empty for the `_wire` directory. The acceptance drivers create temporary data directories and start real broker processes on loopback. The gRPC and Python SDK drivers use OpenSSL to create a test identity. The SDK driver checks task completion, replay gaps, and SSE resume after restart. Use `--events 1000` for a quick HTTP acceptance run.
 
+## Failover and restore
+
+Run `cargo test --locked --all-features --test production ha::` for real process takeover, stale worker rejection, copy failure and rotation, and guarded restore. Run `uv run --python 3.11 --script tests/helm_deployment.py` to check the serving and offline Job manifests.
+
+Before deploying the [HA profile](ha.md), rehearse a failed host on an isolated cluster with disposable claims and the production storage class. Confirm the old attachment is fenced before the replacement becomes ready. Verify an outstanding lease fails settlement, its payload can be reclaimed, the epoch increases and automatic copies resume. Record the time to client recovery. Fence the source and rehearse restoring to a new claim with rotated credentials. Compare the recovered offset and private state against the captured point.
+
 ## Bridge and coverage
 
 Build the normal release broker. Test both index modes and run the SDK integration in an isolated environment. The second command uses the exact SDK 1.19.0 release commit.

@@ -8,6 +8,7 @@ mod claim_wait;
 mod dashboard;
 mod feedback;
 mod grpc;
+mod ha;
 mod http_errors;
 mod journal;
 mod lifecycle;
@@ -55,6 +56,9 @@ use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone)]
 struct Broker {
+    // A pending copy waits for admitted publishers, then pins a consistent
+    // prefix before more writes enter. Payload copying runs outside this gate.
+    copy_gate: Option<Arc<tokio::sync::RwLock<()>>>,
     telemetry: Arc<telemetry::Telemetry>,
     stop: tokio_util::sync::CancellationToken,
     sockets: tokio_util::task::TaskTracker,
@@ -65,6 +69,7 @@ struct Broker {
 impl Broker {
     fn new(store: Store) -> Self {
         Self {
+            copy_gate: store.ha.as_ref().map(|_| Arc::default()),
             telemetry: Arc::default(),
             stop: Default::default(),
             sockets: Default::default(),
@@ -215,7 +220,12 @@ async fn publish_frame(
     intent: Option<TaskIntent>,
 ) -> Result<Position> {
     let started = std::time::Instant::now();
+    let permit = match &b.copy_gate {
+        Some(gate) => Some(gate.clone().read_owned().await),
+        None => None,
+    };
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let task = frame.key()?.0.to_owned();
         let cancellation = matches!(intent, Some(TaskIntent::Cancellation(_)));
         let mut admission = None;
@@ -814,7 +824,7 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
-const USAGE: &str = "Usage: spooltail [--help | --version | standby | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
+const USAGE: &str = "Usage: spooltail [--help | --version | standby | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
 
 const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
 
@@ -822,12 +832,18 @@ Commands
   -h, --help                       Show this help without opening broker storage
   -V, --version                    Print the broker version
   standby                          Wait for the active writer to exit, then take over
+  ha-init CLUSTER                  Enroll a protected volume offline
+  ha CLUSTER                       Wait for exclusive ownership, recover and serve
+  restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced
+                                   Restore an HA copy after fencing the original writer
   restore SNAPSHOT SHA256          Verify and restore into a new data directory
   expire-before TOPIC FIRST_OFFSET Advance a topic's replay floor while offline
 
 Environment
   SPOOLTAIL_ACCESS_FILE      Tenant, operator and worker keys
-  SPOOLTAIL_REPLICA_DIR      Existing directory for operator snapshots
+  SPOOLTAIL_REPLICA_DIR      Independent directory for snapshots, required for HA
+  SPOOLTAIL_REPLICA_INTERVAL_SECS  Seconds between HA copies (default 300)
+  SPOOLTAIL_REPLICA_KEEP     Automatic copies retained (default 3)
   SPOOLTAIL_DATA             Persistent directory (default ./data)
   SPOOLTAIL_LISTEN           HTTP, SSE and WebSocket address (default 127.0.0.1:7474)
   SPOOLTAIL_GRPC_LISTEN      Optional gRPC address (TLS enabled by default)
@@ -882,6 +898,30 @@ async fn main() -> Result<()> {
                 &access::Access::from_env()?,
             );
         }
+        [cmd, id, snapshot, pin, age, fence]
+            if cmd == "restore-ha" && fence == "--source-fenced" =>
+        {
+            let dir =
+                std::env::var_os("SPOOLTAIL_DATA").context("restore-ha requires SPOOLTAIL_DATA")?;
+            return replica::restore_checked(
+                DiskPath::new(snapshot),
+                pin,
+                DiskPath::new(&dir),
+                &access::Access::from_env()?,
+                Some((
+                    ha::cluster(id)?,
+                    age.parse().context("invalid MAX_AGE_SECS")?,
+                )),
+            );
+        }
+        [cmd, id] if cmd == "ha" || cmd == "ha-init" => {
+            ha::cluster(id)?;
+            anyhow::ensure!(
+                std::env::var_os("SPOOLTAIL_DATA").is_some(),
+                "HA requires SPOOLTAIL_DATA"
+            );
+            None
+        }
         [cmd] if cmd == "standby" => None,
         [] => None,
         _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
@@ -889,8 +929,36 @@ async fn main() -> Result<()> {
     let dir = std::env::var_os("SPOOLTAIL_DATA").unwrap_or_else(|| "data".into());
     let mode = std::env::var("SPOOLTAIL_INDEX_MODE").ok();
     let access = access::Access::from_env()?;
-    let standby = args.first().is_some_and(|arg| arg == "standby");
-    let mut store = Store::start(DiskPath::new(&dir), mode.as_deref(), &access, standby)?;
+    let replica_dir = std::env::var_os("SPOOLTAIL_REPLICA_DIR");
+    let data = DiskPath::new(&dir);
+    let mut schedule = None;
+    let mut store = match args.as_slice() {
+        [cmd, id] if cmd == "ha-init" => {
+            let mut store = Store::open_as(data, mode.as_deref(), &access, ha::Mode::Init(id))?;
+            return ha::initialize(&mut store, id);
+        }
+        [cmd, id] if cmd == "ha" => {
+            let root = replica_dir
+                .as_deref()
+                .context("HA requires SPOOLTAIL_REPLICA_DIR")?;
+            anyhow::ensure!(
+                data.join("index.sqlite").is_file(),
+                "HA requires an existing volume"
+            );
+            schedule = Some(replica::continuous::Schedule::configure(
+                DiskPath::new(root),
+                data,
+                access.clone(),
+            )?);
+            Store::open_as(data, mode.as_deref(), &access, ha::Mode::Candidate(id))?
+        }
+        _ => Store::start(
+            data,
+            mode.as_deref(),
+            &access,
+            args.first().is_some_and(|arg| arg == "standby"),
+        )?,
+    };
     if let Some((topic, first)) = expire {
         return store.expire_before(topic, first);
     }
@@ -1028,13 +1096,16 @@ async fn main() -> Result<()> {
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]
     let app = app.route("/bench/ping", get(|| async { StatusCode::NO_CONTENT }));
+    let app = if schedule.is_some() {
+        app.route("/ha", get(ha::inspect))
+    } else {
+        app
+    };
     let app = replica::routes(
         app,
         &access,
-        std::env::var_os("SPOOLTAIL_REPLICA_DIR")
-            .as_deref()
-            .map(DiskPath::new),
-        DiskPath::new(&dir),
+        replica_dir.as_deref().map(DiskPath::new),
+        data,
     )?;
     // The callback adapter has its own HMAC authority. It needs no operator key.
     let app = access
@@ -1086,6 +1157,9 @@ async fn main() -> Result<()> {
         "Listening {} recovered_frames={recovered}",
         listener.local_addr()?
     );
+    if let Some(schedule) = schedule {
+        tokio::spawn(schedule.run(broker.clone()));
+    }
     let stop = broker.stop.clone();
     let http = async {
         axum::serve(listener, app)

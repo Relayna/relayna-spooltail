@@ -1,6 +1,6 @@
 # Protect and recover a Bridge deployment
 
-Spooltail 1.0.0 keeps one writer per volume. The failure determines which copy to use.
+Spooltail keeps one writer per volume. For enrolled 1.3.0 volumes follow [single-writer high availability](ha.md). That mode schedules copies automatically and requires `restore-ha` for all its snapshots, including manual captures. The procedures on this page cover ordinary volumes and on-demand copies.
 
 | Failure | Recovery | What survives |
 | --- | --- | --- |
@@ -8,7 +8,7 @@ Spooltail 1.0.0 keeps one writer per volume. The failure determines which copy t
 | Node fails, replicated disk is healthy | Fence the old node and [reattach the disk](aks-recovery.md). | State on the attached disk, subject to the disk's durability guarantees. Allow for detach and recovery time. |
 | Disk is lost or damaged | Fence the old deployment, verify a separate snapshot and restore in isolation. | Only state captured in that snapshot. Reconcile later changes before reopening traffic. |
 
-These modes have no broker quorum or cross-host leader election. The broker acknowledges writes on its primary volume. A snapshot runs on demand and copies the full retained state. Schedule copies externally at a frequency consistent with the amount of data you can afford to lose.
+These modes have no broker quorum or cross-host leader election. The broker acknowledges writes on its primary volume. Outside HA mode, a snapshot runs on demand and copies the full retained state. Schedule copies externally at a frequency consistent with the amount of data you can afford to lose.
 
 ## Isolate a tenant
 

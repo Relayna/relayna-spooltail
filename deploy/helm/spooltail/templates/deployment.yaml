@@ -12,6 +12,18 @@
 {{- if and .Values.bridgeProfiles (empty .Values.bridgeSecretName) }}
 {{- fail "bridgeProfiles requires bridgeSecretName" }}
 {{- end }}
+{{- $ha := .Values.ha | default (dict "enabled" false "operation" "serve") }}
+{{- if $ha.enabled }}
+{{- if or (not .Values.brokerAccess) (empty .Values.replicaClaim) (empty $ha.cluster) }}
+{{- fail "ha.enabled requires brokerAccess, replicaClaim and ha.cluster" }}
+{{- end }}
+{{- if and (empty .Values.persistence.existingClaim) (or (empty .Values.persistence.storageClassName) (not .Values.persistence.keep)) }}
+{{- fail "HA requires persistence.keep and a replicated storageClassName or an exclusive existingClaim" }}
+{{- end }}
+{{- else if ne $ha.operation "serve" }}
+{{- fail "ha.operation requires ha.enabled" }}
+{{- end }}
+{{- if eq $ha.operation "serve" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,6 +59,9 @@ spec:
       containers:
         - name: broker
           image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          {{- if $ha.enabled }}
+          args: ["ha", {{ $ha.cluster | quote }}]
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -85,8 +100,14 @@ spec:
             - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
               value: {{ . | quote }}
             {{- end }}
+            {{- if $ha.enabled }}
+            - name: SPOOLTAIL_REPLICA_INTERVAL_SECS
+              value: {{ $ha.replicaIntervalSeconds | quote }}
+            - name: SPOOLTAIL_REPLICA_KEEP
+              value: {{ $ha.replicaKeep | quote }}
+            {{- end }}
             - name: SPOOLTAIL_DATA
-              value: /data
+              value: {{ ternary "/data/broker" "/data" (and $ha.enabled (eq $ha.dataSubdirectory "broker")) }}
             - name: SPOOLTAIL_LISTEN
               value: 0.0.0.0:7474
             - name: SPOOLTAIL_GRPC_LISTEN
@@ -178,3 +199,4 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" .Release.Name) | quote }}
+{{- end }}

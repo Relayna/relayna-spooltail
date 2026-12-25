@@ -259,6 +259,9 @@ pub(crate) async fn metrics(State(b): State<Broker>) -> Result<Response, ApiErro
         .encode_to_string(&families)
         .map_err(anyhow::Error::from)?;
     let (disk, total) = b.stats_with_volume().await?;
+    if b.copy_gate.is_some() {
+        crate::ha::metrics(&b, &mut text).await?;
+    }
     let queues = operations::queue_stats(&b).await?;
     let (lag, gaps) = operations::stream_totals(&b).await?;
     if let Some(count) = b
