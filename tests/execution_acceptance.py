@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from bridge_acceptance import client, credentials, env, identity
 from relayna_spooltail import (
+    Budget,
     ConflictError,
     EffectRejected,
     OutcomeUnknown,
@@ -45,6 +46,85 @@ async def exercise(directory, mode):
 
     async def latest(w, task_id):
         return (await w.client.latest(w.status, task_id)).event
+
+    children = []
+
+    @task("leaf", version="1", retry=RetryPolicy(0))
+    async def leaf(ctx, value):
+        children.append(value)
+        if value == "fail":
+            raise RuntimeError
+        return value * 2
+
+    @task("agent", version="1", budget=Budget(tokens=4, cost_micros=7, children=3))
+    async def agent(ctx, value):
+        await ctx.charge("reserve", tokens=4, cost_micros=7)
+        await ctx.stream("hello", {"delta": 1})
+        batch = await ctx.fan_out("batch", leaf, [2, 1])
+        await ctx.stream("partial", batch)
+        return await ctx.child("final", leaf, sum(batch))
+
+    async with client(config) as (c, _):
+        w = bind(agent, c, poll_ms=5)
+        await w.submit("parent", {})
+        assert await w.run_once()
+        assert await bind(leaf, c).run_once()
+        assert (await latest(w, "parent"))["status"] == "waiting_for_children"
+
+    # A new broker and both workers must join the existing children in input order.
+    async with client(config) as (c, _):
+        w = bind(agent, c, poll_ms=5)
+        child = bind(leaf, c)
+        assert await child.run_once()
+        assert await w.run_once(wait_ms=1000)
+        assert await child.run_once()
+        assert await w.run_once(wait_ms=1000)
+        assert (await latest(w, "parent"))["result"] == 12
+        assert (await w.verify_replay("parent")).matches
+        assert children == [2, 1, 6] and not await child.run_once()
+        rows = await c.history(w.status, "parent")
+        assert [r.event["chunk"] for r in rows if "chunk" in r.event] == [{"delta": 1}, [4, 2]]
+        state = json.loads(await w.store.read(w.prefix + "parent"))
+        assert state["execution"]["usage"] == {"tokens": 4, "cost_micros": 7, "children": 3}
+
+        @task("recover", version="1", budget=Budget(tokens=1))
+        async def recover(ctx, value):
+            await ctx.compensate("first", leaf, 20)
+            await ctx.compensate("second", leaf, value)
+            await ctx.charge("large", tokens=2)
+
+        undo = bind(recover, c, poll_ms=5)
+        await undo.submit("rollback", 10)
+        assert await undo.run_once()
+        assert await child.run_once()
+        assert await undo.run_once(wait_ms=1000)
+        assert await child.run_once()
+
+    async with client(config) as (c, _):
+        undo = bind(recover, c, poll_ms=5)
+        child = bind(leaf, c)
+        assert await undo.run_once(wait_ms=1000)
+        assert children[-2:] == [10, 20]
+        assert (await latest(undo, "rollback"))["failure"] == "budget_exceeded"
+        await undo.submit("bad", "fail")
+        assert await undo.run_once()
+        assert await child.run_once()
+        assert await undo.run_once(wait_ms=1000)
+        assert (await latest(undo, "bad"))["failure"] == "compensation_failed"
+
+        @task("failure", version="1")
+        async def failure(ctx, value):
+            await raises(ValueError, ctx.fan_out("empty", leaf, []))
+            await raises(ValueError, ctx.charge("invalid", tokens=-1))
+            return await ctx.child("broken", leaf, "fail")
+
+        w = bind(failure, c, poll_ms=5)
+        await w.submit("broken", {})
+        assert await w.run_once()
+        assert await child.run_once()
+        assert await w.run_once(wait_ms=1000)
+        assert (await latest(w, "broken"))["failure"] == "child_failed"
+        invalid(lambda: Budget(tokens=-1))
 
     calls = []
     lookups = []

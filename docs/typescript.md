@@ -10,7 +10,7 @@ The SDK release workflow attaches a TypeScript archive to GitHub Releases alongs
 (cd typescript && npm ci --ignore-scripts && npm pack)
 ```
 
-In your application directory run `npm install /path/to/typescript/relayna-spooltail-1.5.0.tgz`, substituting the actual archive path. Use an ES module. For a first read, complete the [local walkthrough](quickstart.md) and leave the broker running on port 22473.
+In your application directory run `npm install /path/to/typescript/relayna-spooltail-1.6.0.tgz`, substituting the actual archive path. Use an ES module. For a first read, complete the [local walkthrough](quickstart.md) and leave the broker running on port 22473.
 
 ```ts
 import { SpooltailClient, replay } from "@relayna/spooltail";

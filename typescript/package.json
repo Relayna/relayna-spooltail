@@ -1,6 +1,6 @@
 {
   "name": "@relayna/spooltail",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Spooltail HTTP and SSE client, task replay and optional React hooks",
   "type": "module",
   "files": [

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 - 2026-12-26
+
+[Coordinate agent workflows](docs/agents.md) with the durable Python runner. The broker, CLI, chart and SDKs move to 1.6.0 without a storage or wire migration.
+
+- Submit children with stable IDs, join in input order and replay completed batches without dispatch.
+- Publish named output chunks, reserve tokens and cost, and limit child work across attempts.
+- Run registered compensation tasks in reverse order after failure or cancellation.
+
 ## 1.5.0 - 2026-12-26
 
 [Build TypeScript services and React views](docs/typescript.md) with the new `@relayna/spooltail` package. The broker, CLI, Python packages and Helm chart move to 1.5.0. Storage and the wire protocol are unchanged.
