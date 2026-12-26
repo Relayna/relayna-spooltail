@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Weak,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
 use tokio::sync::broadcast;
@@ -36,6 +36,7 @@ type Notice = (i64, Arc<Delivery>);
 pub(crate) struct LiveTask {
     sender: broadcast::Sender<Notice>,
     floor: AtomicI64,
+    needs_cleanup: Arc<AtomicBool>,
 }
 
 impl LiveTask {
@@ -44,8 +45,17 @@ impl LiveTask {
     }
 }
 
+impl Drop for LiveTask {
+    fn drop(&mut self) {
+        self.needs_cleanup.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct LiveTasks(HashMap<String, HashMap<String, Weak<LiveTask>>>);
+pub(crate) struct LiveTasks {
+    topics: HashMap<String, HashMap<String, Weak<LiveTask>>>,
+    needs_cleanup: Arc<AtomicBool>,
+}
 
 impl LiveTasks {
     pub fn subscribe(
@@ -54,21 +64,26 @@ impl LiveTasks {
         task: &str,
     ) -> (Arc<LiveTask>, broadcast::Receiver<Notice>) {
         let existing = self
-            .0
+            .topics
             .get(topic)
             .and_then(|tasks| tasks.get(task))
             .and_then(Weak::upgrade);
         let channel = existing.unwrap_or_else(|| {
-            self.0.retain(|_, tasks| {
-                tasks.retain(|_, entry| entry.strong_count() > 0);
-                !tasks.is_empty()
-            });
+            // A burst of new watches should not scan every existing task.
+            // Clear before scanning so concurrent drops request another pass.
+            if self.needs_cleanup.swap(false, Ordering::Acquire) {
+                self.topics.retain(|_, tasks| {
+                    tasks.retain(|_, entry| entry.strong_count() > 0);
+                    !tasks.is_empty()
+                });
+            }
             let channel = Arc::new(LiveTask {
                 sender: broadcast::channel(LIVE_SLOTS).0,
                 // Every new reader resolves its durable cursor before subscribing, under the same lock.
                 floor: AtomicI64::new(1),
+                needs_cleanup: Arc::clone(&self.needs_cleanup),
             });
-            self.0
+            self.topics
                 .entry(topic.to_owned())
                 .or_default()
                 .insert(task.to_owned(), Arc::downgrade(&channel));
@@ -80,7 +95,7 @@ impl LiveTasks {
 
     pub fn publish(&self, topic: &str, task: &str, offset: i64, event: &Value) {
         if let Some(channel) = self
-            .0
+            .topics
             .get(topic)
             .and_then(|tasks| tasks.get(task))
             .and_then(Weak::upgrade)
@@ -92,10 +107,39 @@ impl LiveTasks {
     }
 
     pub fn advance_floor(&self, topic: &str, floor: i64) {
-        if let Some(tasks) = self.0.get(topic) {
+        if let Some(tasks) = self.topics.get(topic) {
             for channel in tasks.values().filter_map(Weak::upgrade) {
                 channel.floor.fetch_max(floor, Ordering::Release);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_keeps_shared_watches_and_prunes_expired_topics() {
+        let mut live = LiveTasks::default();
+        let first = live.subscribe("status", "T7");
+        let second = live.subscribe("status", "T7");
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        drop(first);
+        assert!(!live.needs_cleanup.load(Ordering::Relaxed));
+
+        let expired = live.subscribe("other", "T7");
+        drop(expired);
+        assert!(live.needs_cleanup.load(Ordering::Relaxed));
+        let third = live.subscribe("status", "T8");
+        assert!(!live.topics.contains_key("other"));
+        assert!(!live.needs_cleanup.load(Ordering::Relaxed));
+        assert_eq!(live.topics["status"].len(), 2);
+
+        drop(second);
+        let replacement = live.subscribe("status", "T9");
+        assert!(!live.topics["status"].contains_key("T7"));
+        assert!(Arc::ptr_eq(&third.0, &live.subscribe("status", "T8").0));
+        drop(replacement);
     }
 }
