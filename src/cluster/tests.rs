@@ -71,7 +71,8 @@ fn delta_matches_checkpoint_after_growth_and_rollback() -> Result<()> {
         let stamp = (3, seq);
         image::capture(&db, &mut store, stamp)?;
         let mut data = vec![];
-        image::send(&db, after, &mut data)?;
+        let sent = image::send(&db, after, &mut data)?;
+        assert_eq!(sent, data.len() as u64);
         if seq == 3 {
             assert!(data.len() < 1_000_000);
         }

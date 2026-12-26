@@ -239,12 +239,17 @@ struct Frame {
 pub(super) fn send(db: &Connection, after: Stamp, mut out: impl Write) -> Result<u64> {
     let mut crc = crc32fast::Hasher::new();
     let mut bytes = 0;
+    let mut buf = Vec::new();
     let mut write = |frame: Frame| -> Result<()> {
-        let body = frame.encode_to_vec();
-        crc.update(&body);
-        out.write_all(&(body.len() as u32).to_be_bytes())?;
-        out.write_all(&body)?;
-        bytes += body.len() as u64 + 4;
+        // Send the prefix with the body, but checksum only the protobuf bytes.
+        buf.clear();
+        buf.extend_from_slice(&[0; 4]);
+        frame.encode(&mut buf)?;
+        let len = (buf.len() - 4) as u32;
+        buf[..4].copy_from_slice(&len.to_be_bytes());
+        crc.update(&buf[4..]);
+        out.write_all(&buf)?;
+        bytes += buf.len() as u64;
         Ok(())
     };
     let mut files = db.prepare("SELECT name,size FROM files WHERE (term,seq)>(?,?)")?;
@@ -349,14 +354,14 @@ pub(super) fn install(db: &Connection, root: Option<&Path>) -> Result<()> {
         let mut offset = 0i64;
         let mut parts = blocks.query([&name])?;
         while let Some(part) = parts.next()? {
-            let data: Vec<u8> = part.get(1)?;
+            let data = part.get_ref(1)?.as_blob()?;
             ensure!(
                 part.get::<_, i64>(0)? == offset
-                    && part.get::<_, u32>(2)? == checksum(&name, offset, &data),
+                    && part.get::<_, u32>(2)? == checksum(&name, offset, data),
                 "invalid voter block"
             );
             if let Some(f) = file.as_mut() {
-                f.write_all(&data)?;
+                f.write_all(data)?;
             }
             offset += data.len() as i64;
         }
