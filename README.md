@@ -4,7 +4,11 @@ Spooltail is a single-node Rust broker for durable work queues and replayable to
 
 [Complete and replay a task](docs/quickstart.md) · [Documentation site](https://relayna.github.io/relayna-spooltail/) · [Delivery and recovery](docs/delivery.md) · [Native CLI](docs/cli.md) · [Python client](python/README.md) · [HTTP API](docs/api.md) · [Operator dashboard](docs/dashboard.md) · [Guide index](docs/index.md)
 
-## What's new in 1.0.0
+## What's new in 1.1.0
+
+[Monitor and drain a broker](docs/operations.md) with Prometheus metrics, OpenTelemetry traces, JSON request logs and separate liveness and readiness probes. SIGTERM and Ctrl+C drain HTTP and gRPC requests and close live subscriptions. [Deploy the production profile](docs/deployment.md#upgrade-to-110) with protected access, disk headroom and a retained volume.
+
+## Bridge recovery in 1.0.0
 
 A Relayna SDK 1.19.0 worker can now save a provider job ID in Spooltail, release its lease, and resume polling after a restart. The job ID stays out of public event history. [Run the Bridge walkthrough](docs/bridge.md) or [upgrade from 0.2.0](docs/deployment.md#upgrade-to-100).
 
@@ -12,7 +16,7 @@ A Relayna SDK 1.19.0 worker can now save a provider job ID in Spooltail, release
 - [Wake jobs with signed callbacks](docs/clients.md#signed-job-wake-ups), cap claim rates and [inspect Bridge operations](docs/dashboard.md#monitor-bridge-services).
 - [Protect each tenant](docs/recovery.md#isolate-a-tenant) with separate worker and operator keys. A [local standby](docs/recovery.md#start-a-local-standby) handles process exit on the same volume. A [verified snapshot](docs/recovery.md#create-an-online-replica) restores state through the time of capture.
 
-Build from this checkout for 1.0.0. Authentication is opt-in. Keep the listeners private and use TLS for service credentials.
+Build from this checkout for 1.1.0. Authentication is opt-in. Keep the listeners private and use TLS for service credentials.
 
 [![Spooltail Overview showing four tasks waiting for input, storage utilization and the backlog across six queues.](docs/assets/0.2.0/summary.png)](docs/dashboard.md#read-the-overview)
 

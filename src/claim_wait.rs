@@ -214,9 +214,16 @@ impl Broker {
         if wait_ms > 30_000 {
             return Err(Problem::Invalid("wait_ms must be 0..30000".into()).into());
         }
+        let stop = self.stop.clone();
         if wait_ms == 0 {
             return self
-                .run(move |s| s.try_claim(&topic, &group, lease_ms, partition))
+                .run(move |s| {
+                    if stop.is_cancelled() {
+                        Ok(None)
+                    } else {
+                        s.try_claim(&topic, &group, lease_ms, partition)
+                    }
+                })
                 .await;
         }
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
@@ -225,8 +232,12 @@ impl Broker {
             let topic = topic.clone();
             let group = group.clone();
             let notified = previous.take();
+            let draining = stop.clone();
             let attempt = self
                 .run(move |s| {
+                    if draining.is_cancelled() {
+                        return Ok(ClaimAttempt::Finished(None));
+                    }
                     if let Some(scope) = notified
                         && Instant::now() >= deadline
                     {
@@ -258,7 +269,11 @@ impl Broker {
                 ClaimAttempt::Finished(claim) => return Ok(claim),
                 ClaimAttempt::Wait(receiver, wake_at) => (receiver, wake_at),
             };
-            if let Some(scope) = waiting.wait(wake_at).await {
+            let wake = tokio::select! {
+                _ = stop.cancelled() => return Ok(None),
+                wake = waiting.wait(wake_at) => wake,
+            };
+            if let Some(scope) = wake {
                 previous = Some(scope);
             } else if Instant::now() >= deadline {
                 return Ok(None);

@@ -24,10 +24,11 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-The walkthrough uses **1.0.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
+The walkthrough uses **1.1.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
 
 | Version | What to check |
 | --- | --- |
+| Broker, CLI and Python client 1.1.0 | [Monitor requests, configure traces and drain the broker](operations.md). |
 | Broker, CLI and Python client 1.0.0 | [Protect a tenant, start a standby and verify replicas](recovery.md). |
 | Broker, CLI and Python client 0.5.0 | [Configure limits and webhook wake-ups](clients.md#bridge-service-profiles) and [monitor Bridge operations](dashboard.md#monitor-bridge-services). |
 | Broker, CLI and Python client 0.4.0 | [Upgrade the volume](deployment.md#upgrade-to-040) before using [atomic Bridge transitions](clients.md#atomic-bridge-transitions). |
@@ -37,7 +38,7 @@ The walkthrough uses **1.0.0 from source**. The [0.1.0 release](https://github.c
 | Broker and Python client 0.0.9 | The dashboard is opt-in. Upgrade both for dead-letter reasons. Earlier events can lack reasons or lease history. |
 | 0.0.8 | Blocking claims require `WaitClaim`. Use an immediate claim with older brokers. |
 | 0.0.7 | Feedback sealing needs support on both sides. Keep the feedback history through finalization. |
-| Helm chart 1.0.0 | The chart in this checkout defaults to broker 1.0.0. Supply a locally built image until that version is published. |
+| Helm chart 1.1.0 | The chart in this checkout defaults to broker 1.1.0. Supply a locally built image until that version is published. |
 
 See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for upgrade details. The `spooltail.v1` schema names the gRPC service contract. The portable `relayna-spooltail` wheel provides the async client. The optional native decoder accelerates selected replay reads.
 

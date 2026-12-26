@@ -390,6 +390,10 @@ fn projection_uses_an_allowlist_and_requires_a_public_task_for_links() -> Result
         )?;
         let data = s.profiles.dashboard(&s.db, Some("T"))?;
         assert_eq!(data["items"][0]["phase"], phase);
+        assert_eq!(
+            s.profiles.unknown_outcomes(&s.db, true)?,
+            Some(i64::from(phase == "outcome_unknown"))
+        );
         for secret in ["secret", "sensitive", "partial", "result"] {
             assert!(!data.to_string().contains(secret));
         }

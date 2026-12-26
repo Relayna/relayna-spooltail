@@ -91,9 +91,13 @@ pub(super) async fn upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let can_write = write_origin_allowed(&headers);
+    let session_guard = broker.sockets.token();
     upgrade
         .max_message_size(8192)
-        .on_upgrade(move |socket| session(broker, socket, can_write))
+        .on_upgrade(move |socket| async move {
+            let _guard = session_guard;
+            session(broker, socket, can_write).await;
+        })
 }
 
 fn write_origin_allowed(headers: &HeaderMap) -> bool {
@@ -181,7 +185,11 @@ async fn session(broker: Broker, mut socket: WebSocket, can_write: bool) {
     loop {
         // Process one incoming write at a time while continuing to send feed events.
         let reply = tokio::select! {
-            message = socket.recv(), if write.is_none() => match message {
+            _ = broker.stop.cancelled(), if write.is_none() => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
+            message = socket.recv(), if write.is_none() && !broker.stop.is_cancelled() => match message {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str(&text)
                     .map_err(anyhow::Error::from)
                     .and_then(|command| handle_command(command, &broker, &mut feeds, can_write))

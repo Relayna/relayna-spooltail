@@ -58,6 +58,17 @@ impl Profiles {
         Ok(())
     }
 
+    pub(crate) fn unknown_outcomes(&self, db: &Connection, dashboard: bool) -> Result<Option<i64>> {
+        if !dashboard || self.0.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(db.query_row(
+            "SELECT COUNT(*) FROM bridge_runs WHERE phase='outcome_unknown'",
+            [],
+            |row| row.get(0),
+        )?))
+    }
+
     pub fn dashboard(&self, db: &Connection, task: Option<&str>) -> Result<Value> {
         let at = now()?;
         let mut services = Vec::new();

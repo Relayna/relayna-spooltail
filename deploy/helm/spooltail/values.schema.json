@@ -2,6 +2,10 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "drainSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+    "diskReserveBytes": {"type": "string", "pattern": "^[0-9]{1,19}$"},
+    "requestLog": {"type": "boolean"},
+    "tracesEndpoint": {"type": "string", "pattern": "^$|^http://[^/ ?#@]+/[^ ?#]*$"},
     "brokerAccess": {"type": "boolean"},
     "replicaClaim": {"$ref": "#/properties/bridgeSecretName"},
     "bridgeProfiles": {"type": "boolean"},

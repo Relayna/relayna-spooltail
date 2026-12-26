@@ -32,6 +32,7 @@ spec:
         app.kubernetes.io/name: spooltail
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      terminationGracePeriodSeconds: {{ add 10 (.Values.drainSeconds | default 20) }}
       automountServiceAccountToken: false
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -56,6 +57,18 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            - name: SPOOLTAIL_DRAIN_SECS
+              value: {{ .Values.drainSeconds | default 20 | quote }}
+            - name: SPOOLTAIL_DISK_RESERVE_BYTES
+              value: {{ .Values.diskReserveBytes | default "0" | quote }}
+            {{- if .Values.requestLog }}
+            - name: SPOOLTAIL_REQUEST_LOG
+              value: "1"
+            {{- end }}
+            {{- with .Values.tracesEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
             - name: SPOOLTAIL_DATA
               value: /data
             - name: SPOOLTAIL_LISTEN
@@ -99,21 +112,17 @@ spec:
             periodSeconds: 5
             failureThreshold: {{ .Values.startupFailureThreshold | default 120 }}
           readinessProbe:
-            {{- if .Values.brokerAccess }}
-            tcpSocket:
-              port: grpc
-            {{- else }}
             httpGet:
-              path: /partitions
+              path: /readyz
               port: http
-            {{- end }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
-          # A long query should not cause a restart and another journal replay.
+          # Liveness never waits for storage or a free-space check.
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: http
             periodSeconds: 15
             failureThreshold: 4
           volumeMounts:

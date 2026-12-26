@@ -58,6 +58,7 @@ nav:
       - Worker lifecycle: workers.md
       - Partitions and consumers: partitions.md
   - Operate one node:
+      - Monitoring and shutdown: operations.md
       - Operator dashboard: dashboard.md
       - Storage and retention: storage.md
       - Docker and Helm: deployment.md
