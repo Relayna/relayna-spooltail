@@ -37,7 +37,9 @@
   <Card size="flush">
     <div class="row listing">
       <h2 id="list-title">{view.task ? "Timeline · " + view.task : activityTitles[activity] ?? listTitles[view.page]}</h2>
-      {#if view.page === "dead-letters" && items.length}
+      {#if view.task && items.length}
+        <Button variant="outline" aria-haspopup="dialog" onclick={() => inspect("Execution debugger", view.task)}>Debug execution</Button>
+      {:else if view.page === "dead-letters" && items.length}
         <small id="dead-summary">{deadSummary(items, paged)}</small>
       {:else if view.page === "queues"}
         <Button variant="outline" id="lookup" onclick={() => inspect("Inspect queue")}><svg aria-hidden="true"><use href="#i-search"/></svg> Inspect queue</Button>

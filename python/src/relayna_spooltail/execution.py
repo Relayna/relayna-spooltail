@@ -131,6 +131,15 @@ def task(
     return lambda fn: Task(service, version, fn, retry, timeout_ms)
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayReport:
+    """Comparison only. Recorded private values stay out of the report."""
+
+    task_id: str
+    operations: tuple[str, ...]
+    matches: bool
+
+
 class TaskWorker:
     """One service binding shared by producers and workers on the same event loop."""
 
@@ -173,6 +182,48 @@ class TaskWorker:
                 "version": self.definition.version,
                 "request": request,
             },
+        )
+
+    async def verify_replay(self, task_id: str) -> ReplayReport:
+        """Check deterministic orchestration against a completed execution.
+
+        Only run trusted handlers whose I/O is inside context operations. Python
+        code outside these operations runs normally. This is not a sandbox.
+        """
+        raw = await self.store.read(self.prefix + task_id)
+        state = json.loads(raw) if raw else {}
+        log = state.get("execution") if isinstance(state, dict) else None
+        if (
+            not isinstance(log, dict)
+            or state.get("state") != "completed"
+            or type(state.get("revision")) is not int
+            or state.get("operation_version") != self.definition.version
+            or not isinstance(log.get("steps"), list)
+            or any(not isinstance(step, dict) or "result" not in step for step in log["steps"])
+        ):
+            raise ReplayError("a retained completed execution is required")
+        work = await self.client.latest(self.work, task_id)
+        terminal = await self.client.latest(self.status, task_id)
+        if (
+            work is None
+            or work.event.get("event_id") != "submit"
+            or "request" not in work.event
+            or work.event.get("version") != self.definition.version
+            or log.get("binding") != _digest(work.event, work.offset, self.group)
+            or terminal is None
+            or terminal.event.get("status") != "completed"
+            or terminal.event.get("event_id") != f"run-{state['revision']}"
+            or "result" not in terminal.event
+        ):
+            raise ReplayError("work or terminal status no longer matches the checkpoint")
+        ctx = _ReplayContext(task_id, log["steps"])
+        result = await self.definition.handler(ctx, work.event["request"])
+        if ctx.consumed != len(log["steps"]) or ctx.invalid:
+            raise ReplayError("handler did not replay the recorded operations")
+        return ReplayReport(
+            task_id,
+            tuple(step["name"] for step in log["steps"]),
+            _encode(result) == _encode(terminal.event["result"]),
         )
 
     async def effect_key(self, task_id: str) -> str | None:
@@ -603,3 +654,33 @@ class TaskContext:
             state["state"] = "ready"
             await self._save(entry, result)
         return json.loads(_encode(entry["result"]))
+
+
+class _ReplayContext(TaskContext):
+    """Only return recorded results. Never attach a worker, lease or transport."""
+
+    def __init__(self, task_id: str, steps: list[dict[str, Any]]):
+        self.task_id = task_id
+        self._owner = asyncio.current_task()
+        self._steps = steps
+        self.consumed = 0
+        self.invalid = False
+
+    async def _enter(self, name: str, kind: str, inputs: Any, **initial: Any) -> dict[str, Any]:
+        # All context operations short-circuit on a recorded result. A missing
+        # result must fail here, before any live-operation fallback can run.
+        if self.invalid:
+            raise ReplayError("replay already diverged")
+        self.invalid = True
+        if asyncio.current_task() is not self._owner or self.consumed >= len(self._steps):
+            raise ReplayError("unrecorded operation")
+        entry = self._steps[self.consumed]
+        if (
+            entry.get("name") != name
+            or entry.get("signature") != _digest(kind, name, inputs)
+            or "result" not in entry
+        ):
+            raise ReplayError("missing result or changed operation")
+        self.consumed += 1
+        self.invalid = False
+        return entry

@@ -83,3 +83,22 @@ Provider-side deduplication and reconciliation remain essential. A lease cannot 
 Requests, callback data, decisions, operation names and terminal results are topic data. Intermediate results, input fingerprints, retry counters and the provider key live in the private `relayna:bridge:<deployment>:<service>:<task_id>` checkpoint. Reserve this key for the task runner. Keep the replay log below 880 KiB of serialized JSON and the public return value below 900 KiB. Store large artifacts separately and return references. Oversized records can produce `checkpoint_too_large` or `result_too_large`. An unresolved reservation takes precedence and reports `outcome_unknown`.
 
 The [retention policy](storage.md#reclaim-completed-work) can expire eligible successful checkpoints. Reserved effects keep their evidence. Configure a matching [Bridge profile](clients.md#bridge-service-profiles) to monitor pending approvals, reservations and unknown outcomes. Keep credentials, private state and recovery copies protected.
+
+## Verify a completed execution
+
+For a completed task, bind the original version, deployment, namespace and group to a client with private checkpoint access. Retain the submission and final status. Before deploying a handler change, run the check with the candidate code on a trusted machine.
+
+```python
+from relayna_spooltail import ReplayError
+
+try:
+    report = await worker.verify_replay("july-2026")
+except ReplayError:
+    print("Missing history or changed operations")
+else:
+    print(report.operations, report.matches)
+```
+
+The SDK checks the submission and completion against the private log. It supplies recorded results for steps, timers, callbacks, approvals and effects. It never acquires a lease, writes a checkpoint, calls a step function, dispatches a provider request or reconciles a receipt during verification. If the handler changes operation order, inputs or names, adds a call or skips a recorded call, verification raises `ReplayError`. If only the final JSON differs, `matches` is false. Step implementation changes are invisible because the original step results are reused.
+
+**The Python handler itself runs.** Use only trusted orchestration code with all I/O inside context operations. Direct database writes, network requests and other code in the handler still execute, and application exceptions can propagate. For inspection without running any application code, use the [dashboard debugger](dashboard.md#debug-an-execution).

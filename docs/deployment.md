@@ -2,6 +2,10 @@
 
 Use the repository root for build and chart commands. Private checkpoint RPCs and signed wake routes authenticate callers. Keep HTTP and plaintext gRPC private. For a source build without containers, see the [local walkthrough](quickstart.md).
 
+## Upgrade to 1.5.0
+
+Keep your existing PVC, credentials and startup mode. Upgrading from 1.4.0 requires no storage migration or wire changes. Update the chart and broker together for the [execution debugger](dashboard.md#debug-an-execution). The dashboard remains opt-in. Install the 1.5.0 Python client to verify completed handlers. Retain work and status through the verification window. Serve [browser clients](typescript.md) through an authenticated gateway and keep the operator key on the server.
+
 ## Upgrade to 1.4.0
 
 Back up the stopped volume and preserve the existing startup mode and PVC. Upgrade the broker before starting [durable Python tasks](execution.md). Enable TLS and private checkpoint credentials. The new runner requires a 1.4.0 broker to bind the execution log to effect reservations. Older clients and existing Bridge effects continue to use the same wire protocol. Drain new tasks before rolling back.
@@ -44,7 +48,7 @@ The 1.1.0 broker keeps the 1.0.0 storage format and wire contract. Back up the c
 
 ## Install the production profile
 
-For a **fresh installation**, provision a private service network, storage class and existing Secret with `tls.crt`, `tls.key`, `checkpoints.json` and `access.json` as described under [tenant isolation](recovery.md#isolate-a-tenant) and [private checkpoints](clients.md#private-bridge-checkpoints). Supply your own image repository until a 1.4.0 image is published. Render the example before installation.
+For a **fresh installation**, provision a private service network, storage class and existing Secret with `tls.crt`, `tls.key`, `checkpoints.json` and `access.json` as described under [tenant isolation](recovery.md#isolate-a-tenant) and [private checkpoints](clients.md#private-bridge-checkpoints). Supply your own image repository until a 1.5.0 image is published. Render the example before installation.
 
 ```sh
 helm template spooltail deploy/helm/spooltail \
@@ -106,18 +110,18 @@ Chart 0.2.0 defaults to broker 0.1.0.
 
 ## Run the broker in Docker
 
-Use a new volume name if `spooltail-data` already exists. Build 1.4.0 locally from this checkout. The example uses a named volume for the journal and SQLite index, with anonymous listeners restricted to loopback.
+Use a new volume name if `spooltail-data` already exists. Build 1.5.0 locally from this checkout. The example uses a named volume for the journal and SQLite index, with anonymous listeners restricted to loopback.
 
 ```sh
-docker build -t relayna-spooltail:1.4.0 .
+docker build -t relayna-spooltail:1.5.0 .
 docker run --rm --name spooltail \
   --mount type=volume,source=spooltail-data,target=/data \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7443:7443 \
   -e SPOOLTAIL_GRPC_LISTEN=0.0.0.0:7443 -e SPOOLTAIL_GRPC_TLS=off \
-  relayna-spooltail:1.4.0
+  relayna-spooltail:1.5.0
 ```
 
-The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:1.4.0 --version` to check the broker version. See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for the matching release notes.
+The image runs as UID/GID 10001. If you bind-mount a directory at `/data`, give that user write access. Use `docker run --rm relayna-spooltail:1.5.0 --version` to check the broker version. See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for the matching release notes.
 
 Stop the foreground container with Ctrl+C. The named volume survives `--rm`. Confirm it belongs to this test before reusing it.
 
@@ -127,7 +131,7 @@ Check the target cluster and namespace first. Stop if the context is unfamiliar 
 
 The [Helm chart](https://github.com/Relayna/relayna-spooltail/tree/main/deploy/helm/spooltail) defaults to one broker, one PVC, and an internal service with plaintext gRPC on port 7443 for a trusted local cluster. The chart pins the broker tag via its app version. SDK services in the same namespace can connect to `spooltail:7443`. Configure `persistence.storageClassName` if the cluster has no default. Helm uninstall removes the chart-managed PVC by default. Set `persistence.keep=true` to retain it, or use `persistence.existingClaim` for an exclusive existing claim. See the [AKS recovery guide](aks-recovery.md) for optional zone-redundant storage, safe upgrades, backup and failover drills.
 
-For a local cluster, load the image built above into the cluster's image store before installing the chart. For a remote cluster, set `image.repository` to a registry path where the nodes can pull your 1.4.0 build.
+For a local cluster, load the image built above into the cluster's image store before installing the chart. For a remote cluster, set `image.repository` to a registry path where the nodes can pull your 1.5.0 build.
 
 ```sh
 helm install spooltail ./deploy/helm/spooltail --set persistence.keep=true

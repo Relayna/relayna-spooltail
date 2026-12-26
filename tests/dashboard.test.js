@@ -842,3 +842,41 @@ test("Bridge limits, wake usage and outcomes link to a scoped task without rende
   await render();
   assert.equal(get(".bridge"), null);
 });
+
+test("execution debugger freezes unfiltered pages, compares topics and never posts", async t => {
+  const { data, get, calls, start, click, window, render } = dashboard(t);
+  const row = (offset, topic, event) => ({
+    task_id: "R 7", event_id: "e" + offset, topic, offset, leases: [],
+    event: { task_id: "R 7", event_id: "e" + offset, ...event },
+  });
+  const first = row(5, "monthly.status", { status: "running", operation: "<secret>" });
+  const vote = row(6, "monthly.feedback", { approved: true });
+  const last = row(8, "monthly.status", { status: "completed", result: "ok" });
+  first.leases.push({ group: "workers", generation: 3, state: "done" });
+  const url = "./api/tasks?task_id=R+7";
+  data.set(url + "&topic=monthly.status", { items: [last, first] });
+  data.set(url, { items: [last, vote], next: 6 });
+  data.set(url + "&before=6", { items: [first] });
+  await start("#tasks?task_id=R+7&topic=monthly.status");
+  await click(".listing", "Debug execution");
+  assert.match(text(get("dialog")), /Event 1 of 3.*Offset 5.*<secret>.*Generation 3/);
+  assert.equal(get("dialog secret"), null);
+  const count = calls.length;
+  await click(".execution", "Next");
+  assert.match(text(get("dialog")), /monthly.feedback/);
+  await click(".execution", "Next");
+  assert.match(text(get("dialog")), /Changes since offset 5.*Before.*running.*After.*completed/);
+  await click(".execution", "Replay");
+  await click(".execution", "Pause");
+  const slider = get(".execution input");
+  slider.value = "2";
+  slider.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await render();
+  assert.match(text(get("dialog")), /Event 2 of 3/);
+  assert.equal(calls.length, count);
+  assert.ok(calls.every(c => !c.options.method || c.options.method === "GET"));
+  await click("dialog", "");
+  data.set(url, { items: [vote], next: 7 });
+  await click(".listing", "Debug execution");
+  assert.match(text(get("dialog")), /Invalid task cursor/);
+});

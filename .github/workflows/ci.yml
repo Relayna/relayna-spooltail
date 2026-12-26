@@ -104,6 +104,15 @@ jobs:
       - name: Check targeted wakes across a broker restart
         run: uv run --python 3.11 --script tests/deferred_wake.py --tasks 32
 
+      - name: Test TypeScript client and React hooks against the release broker
+        working-directory: typescript
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+      - name: Verify packed TypeScript client with a Python worker
+        run: uv run --project python --locked --no-editable python tests/typescript_acceptance.py
+
       - name: Test dashboard views and collect JavaScript coverage
         run: |
           set -o pipefail

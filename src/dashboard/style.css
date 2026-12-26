@@ -2062,6 +2062,70 @@ dialog:has(.dead-content) > .row {
 #browser .bridge {
   margin-bottom: 16px;
 }
+dialog:has(.execution) {
+  width: min(690px, 95vw);
+}
+dialog:has(.execution) > .row {
+  z-index: 1;
+}
+.execution {
+  display: grid;
+  gap: 10px;
+  padding-top: 6px;
+}
+.execution > * {
+  min-width: 0;
+}
+.execution .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.execution p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.execution h3 {
+  font-size: 19px;
+  margin: 4px 0;
+}
+.execution h4 {
+  margin: 8px 0 2px;
+  font-size: 14px;
+}
+.execution .transport {
+  background: var(--subtle);
+  border-radius: 12px;
+  padding: 16px;
+  font-size: 13px;
+}
+.execution input[type=range] {
+  width: 100%;
+  min-height: 32px;
+  margin: 6px 0;
+  padding: 0;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+.execution .limited {
+  color: var(--warn);
+}
+.execution details {
+  border-top: 1px solid var(--stroke);
+}
+.execution summary {
+  padding: 9px 0 4px;
+  font-weight: 600;
+  color: var(--action);
+  cursor: pointer;
+}
+.execution pre {
+  margin: 6px 0;
+}
+.listing:has([aria-haspopup=dialog]) {
+  flex-wrap: wrap;
+  gap: 8px;
+}
 @property --tw-translate-x {
   syntax: "*";
   inherits: false;

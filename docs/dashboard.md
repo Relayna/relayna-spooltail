@@ -57,6 +57,14 @@ On upgrade the broker adds a current-deferral flag to the lease table. Existing 
 4. Once the underlying issue is resolved, select **Redrive…** and **Confirm redrive**. A worker can immediately claim the record at its original offset. The browser sends the inspected generation. If the result is ambiguous, check the queue or retry that generation. A changed generation requires a fresh inspection. A successful receipt means that generation was requeued, even if another worker has already picked it up.
 5. If downstream processing is behind, open **Consumers**. Compare each stream group's checkpoint, latest retained offset, lag and partition owner. Lag counts retained records beyond the checkpoint. A retention gap means the group lost access to some unprocessed records. Check the consumer’s recovery policy before changing its progress. Managed groups show active member assignments and lease expiries. Manual readers maintain their own assignments.
 
+## Debug an execution
+
+Open **Task explorer**, search for an exact task ID and choose **Debug execution** on its timeline. The debugger reads retained pages for that ID across all topics, ignoring the list filters. It captures the newest 256 events or 8,388,608 serialized JSON characters, whichever limit comes first. A message marks a truncated capture. Events already removed by retention may be absent even in a short capture.
+
+Start at the oldest captured offset. Use **Next**, **Previous** or the slider to find an operation. Expand a field to compare it with the preceding event on that topic. Delivery attempts summarize the captured lease history for the offset. They can include changes recorded after that event.
+
+**Play** advances through the local capture. Close and reopen to include new events. Playback makes no writes, runs no handlers and requires no private checkpoint credentials. For a comparison with actual handler output, see [Verify a completed execution](execution.md#verify-a-completed-execution).
+
 ## Monitor queues in a terminal
 
 Build the [native CLI](cli.md#get-started). Monitor all discoverable queues or select exact topic and work group pairs.
