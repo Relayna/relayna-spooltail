@@ -29,6 +29,26 @@ groups:
         annotations:
           summary: 'Spooltail may exhaust admission capacity within a day on {{ $labels.instance }}'
           description: 'Check the six-hour trend, unprocessed work and retention before expanding storage.'
+      - alert: SpooltailRecoveryCopyUnavailable
+        expr: spooltail_ha_replica_available == 0
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: 'No verified automatic recovery copy on {{ $labels.instance }}'
+          description: 'Check replica storage, copy errors and available space.'
+      - alert: SpooltailRecoveryCopyStale
+        expr: spooltail_ha_replica_age_seconds > 900
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Recovery copy older than 15 minutes on {{ $labels.instance }}'
+          description: 'Check replica failures and copy duration against your recovery objective.'
+      - alert: SpooltailRecoveryCopyFailed
+        expr: increase(spooltail_ha_replica_failures_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: 'Recovery copy or retention failed on {{ $labels.instance }}'
+          description: 'Check the replica volume and broker logs. Preserve the latest trusted digest.'
       - alert: SpooltailStreamGap
         expr: spooltail_stream_retention_gaps > 0
         for: 1m

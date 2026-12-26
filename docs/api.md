@@ -15,6 +15,7 @@ The [native CLI](cli.md) uses the following HTTP routes in this checkout. Restri
 | `GET /livez` | Public process liveness. |
 | `GET /readyz` | Public write readiness. Returns 503 when unavailable. |
 | `GET /metrics` | [Prometheus metrics](operations.md#configure-monitoring) under the operator policy. |
+| `GET /ha` | [Operator status](ha.md#monitor-recovery-copies) for an HA writer. Reports epoch, recovery time, copy activity, failures, latest verified receipt, age and offset lag. Returns 404 outside HA mode. |
 | `POST /replicas` | [Create a full snapshot](recovery.md#create-an-online-replica) under the configured replica root. Returns `snapshot` and `sha256`. Retry HTTP 409 when the writer is idle. |
 | `POST /bridge/v1/wake/{service}` | [Send a signed poll hint](clients.md#signed-job-wake-ups) to a configured service. Disabled by default. |
 | `GET /queues` | Discover up to 24 queue summaries, total depth, storage capacity, scope and broker version. Pass the opaque `next` cursor as `after`. |

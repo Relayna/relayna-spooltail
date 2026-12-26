@@ -4,6 +4,7 @@
 use crate::{
     Broker, Problem, Reply, Store,
     access::Access,
+    ha::{self, Mode},
     journal::{partition_dir, segment_path},
     packing::packed_path,
 };
@@ -21,12 +22,15 @@ use std::{
 };
 use tempfile::TempDir;
 
+pub(crate) mod continuous;
 #[cfg(test)]
 mod tests;
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    point: Option<ha::Point>,
     tenant: String,
     keys: [Vec<u8>; 2],
     files: BTreeMap<PathBuf, String>,
@@ -75,6 +79,16 @@ fn busy() -> Problem {
     Problem::Conflict("snapshot busy, retry after in-flight writes finish".into())
 }
 
+pub(crate) fn replica_root(root: &Path, data: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize()?;
+    let data = data.canonicalize()?;
+    ensure!(
+        root.is_dir() && !root.starts_with(&data) && !data.starts_with(&root),
+        "replicas require a separate directory"
+    );
+    Ok(root)
+}
+
 pub(crate) fn routes(
     app: Router<Broker>,
     access: &Access,
@@ -82,12 +96,7 @@ pub(crate) fn routes(
     data: &Path,
 ) -> Result<Router<Broker>> {
     let Some(root) = root else { return Ok(app) };
-    let root = root.canonicalize()?;
-    let data = data.canonicalize()?;
-    ensure!(
-        root.is_dir() && !root.starts_with(&data) && !data.starts_with(&root),
-        "replicas require a separate directory"
-    );
+    let root = replica_root(root, data)?;
     let keys = access.fingerprints()?;
     let tenant = access
         .tenant()
@@ -103,6 +112,7 @@ pub(crate) fn routes(
                         &root,
                         Manifest {
                             version: 1,
+                            point: None,
                             tenant,
                             keys,
                             files: BTreeMap::new(),
@@ -119,7 +129,7 @@ pub(crate) fn routes(
 }
 
 impl Capture {
-    fn pin(store: &Store, root: &Path, manifest: Manifest) -> Result<Self> {
+    fn pin(store: &Store, root: &Path, mut manifest: Manifest) -> Result<Self> {
         store.ensure_writable()?;
         let lock = File::options()
             .write(true)
@@ -134,6 +144,10 @@ impl Capture {
             })?
         {
             return Err(busy().into());
+        }
+        manifest.point = store.capture_point()?;
+        if manifest.point.is_some() {
+            manifest.version = 2;
         }
         let staging = private_directory(root, ".pending-")?;
         // A crash during capture must leave a directory that cannot start as a broker.
@@ -200,6 +214,13 @@ impl Capture {
             file.sync_all()?;
             self.manifest.files.insert(path, checksum);
         }
+        if self.manifest.point.is_some() {
+            // Read back the durable copy before advertising it for failover.
+            for (path, expected) in &self.manifest.files {
+                let actual = transfer(File::open(stage.join(path))?, std::io::sink())?;
+                ensure!(&actual == expected, "replica read-back mismatch");
+            }
+        }
         let bytes = serde_json::to_vec(&self.manifest)?;
         let pin = hex(digest::digest(&SHA256, &bytes));
         let mut manifest = File::options()
@@ -207,6 +228,12 @@ impl Capture {
             .open(stage.join("replica.json"))?;
         manifest.write_all(&bytes)?;
         manifest.sync_all()?;
+        if self.manifest.point.is_some() {
+            ensure!(
+                fs::read(stage.join("replica.json"))? == bytes,
+                "replica manifest read-back mismatch"
+            );
+        }
         sync_tree(stage)?;
         let name = format!(
             "snapshot-{}",
@@ -234,19 +261,28 @@ fn sync_tree(dir: &Path) -> Result<()> {
 
 // Expire attempts only after journal and Bridge recovery. Keep durable
 // positions, deferrals, completion receipts and monotonic counters intact.
-pub(crate) fn fence(db: &mut Connection) -> Result<()> {
-    let tx = db.transaction()?;
+pub(crate) fn fence_attempts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "UPDATE leases SET visible_at=0 WHERE state='pending';
         DELETE FROM stream_assignments;
         DELETE FROM stream_members;",
     )?;
-    tx.commit()?;
     Ok(())
 }
 
 pub(crate) fn restore(snapshot: &Path, pin: &str, dst: &Path, access: &Access) -> Result<()> {
+    restore_checked(snapshot, pin, dst, access, None)
+}
+
+pub(crate) fn restore_checked(
+    snapshot: &Path,
+    pin: &str,
+    dst: &Path,
+    access: &Access,
+    policy: Option<(&str, u64)>,
+) -> Result<()> {
     ensure!(!dst.try_exists()?, "restore requires a new directory");
+    ha::check_layout(dst)?;
     let bytes = fs::read(snapshot.join("replica.json"))?;
     ensure!(
         hex(digest::digest(&SHA256, &bytes)) == pin,
@@ -254,9 +290,17 @@ pub(crate) fn restore(snapshot: &Path, pin: &str, dst: &Path, access: &Access) -
     );
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     ensure!(
-        manifest.version == 1 && Some(manifest.tenant.as_str()) == access.tenant(),
-        "wrong replica version or tenant"
+        Some(manifest.tenant.as_str()) == access.tenant(),
+        "wrong replica tenant"
     );
+    let role = match (manifest.version, &manifest.point, policy) {
+        (1, None, None) => Mode::Normal,
+        (2, Some(point), Some((cluster, limit))) => {
+            point.validate(cluster, limit, crate::subscriptions::now()?)?;
+            Mode::Restore(cluster)
+        }
+        _ => anyhow::bail!("replica version mismatch, HA copies require restore-ha"),
+    };
     ensure!(
         access
             .fingerprints()?
@@ -287,15 +331,26 @@ pub(crate) fn restore(snapshot: &Path, pin: &str, dst: &Path, access: &Access) -
         out.sync_all()?;
     }
     // Recover under the writer lock in isolation before publishing the directory.
-    let mut store = Store::start(stage.path(), None, access, false)?;
+    let mut store = Store::open_as(stage.path(), None, access, role)?;
+    let tx = store.db.transaction()?;
+    if let (Some(point), Some((id, limit))) = (&manifest.point, policy) {
+        let epoch: i64 =
+            tx.query_row("SELECT epoch FROM ha_writer WHERE id=1", [], |r| r.get(0))?;
+        ensure!(
+            epoch == point.epoch && ha::high_water(&tx)? == point.high_water,
+            "recovered HA point mismatch"
+        );
+        point.validate(id, limit, crate::subscriptions::now()?)?;
+        // A recovered timeline never manages copies from the original volume.
+        tx.execute("DELETE FROM ha_copies", [])?;
+    }
     // Rollback of the mounted Secret must not grant old clients access to a
     // timeline where offsets and generations could be allocated again.
     for fingerprint in manifest.keys {
-        store
-            .db
-            .execute("INSERT INTO retired_broker_keys VALUES(?)", [fingerprint])?;
+        tx.execute("INSERT INTO retired_broker_keys VALUES(?)", [fingerprint])?;
     }
-    fence(&mut store.db)?;
+    fence_attempts(&tx)?;
+    tx.commit()?;
     drop(store);
     sync_tree(stage.path())?;
     fs::rename(stage.path(), dst)?;

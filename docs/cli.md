@@ -87,6 +87,8 @@ spooltailctl request /stats
 
 Task history returns up to 64 records in order. Resume after the last processed **event ID**. Task inspect requires the dashboard and returns one reverse-ordered page across topics. Pass its next value to `--before`. Dead-letter pages accept the last **offset** as `--after` and a limit of 1–64. Review the failure and use the generation from dead-letter detail for redrive. Stream lag is independent of queue depth.
 
+For a [high-availability broker](ha.md#monitor-recovery-copies), run `spooltailctl --json request /ha` with the operator token file configured to inspect the writer epoch and latest verified copy.
+
 ## Automation contract
 
 - `--json` prints a single JSON result on stdout. Continuous monitoring prints one JSON object per line. Use `--once` for bounded runs. Help and version are text. `--json schema` describes the command tree, including which commands write. Check the command's help for conditional arguments.

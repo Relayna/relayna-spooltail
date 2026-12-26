@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 - 2026-12-25
+
+[Recover one writer on a replicated PVC](docs/ha.md) and keep verified full copies on independent storage. HA is opt-in. The broker, CLI, Python packages and Helm chart move to 1.3.0. The client wire contract is unchanged.
+
+- Enroll a protected volume offline. After the storage provider fences a failed host, the replacement recovers the journals, advances the writer epoch and invalidates stale work and stream ownership.
+- Track copy age, offset lag, failures and recovery duration through `GET /ha`, Prometheus and Grafana. Rotation preserves manual copies.
+- Restore into a new directory with a pinned digest, cluster and age checks, fresh keys and explicit source fencing. [Review the upgrade procedure](docs/deployment.md#upgrade-to-130) before changing an existing PVC.
+
 ## 1.2.0 - 2026-12-24
 
 [Bound storage growth](docs/storage.md#reclaim-completed-work) with opt-in work retirement, metadata expiry and a volume admission limit. The broker, CLI, Python packages and Helm chart move to 1.2.0.

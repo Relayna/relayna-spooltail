@@ -234,6 +234,75 @@ class HelmDeployment(unittest.TestCase):
         annotations = docs["PersistentVolumeClaim"]["metadata"]["annotations"]
         self.assertEqual(annotations["helm.sh/resource-policy"], "keep")
 
+    def ha(self, *args):
+        return template(
+            "-f", CHART / "values-production.yaml", "-f", CHART / "values-ha.yaml",
+            "--set", "bridgeSecretName=broker-keys,replicaClaim=copies,ha.cluster=jobs",
+            "--set", "persistence.storageClassName=replicated",
+            *args,
+        )
+
+    def test_ha_startup_uses_only_the_enrolled_volume(self):
+        result = self.ha("--set", "ha.replicaIntervalSeconds=35,ha.replicaKeep=5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docs = {obj["kind"]: obj for obj in yaml.safe_load_all(result.stdout)}
+        self.assertCountEqual(docs, ["Deployment", "Service", "PersistentVolumeClaim"])
+        deployment = docs["Deployment"]["spec"]
+        self.assertEqual(deployment["replicas"], 1)
+        self.assertEqual(deployment["strategy"]["type"], "Recreate")
+        pod = deployment["template"]["spec"]
+        self.assertNotIn("initContainers", pod)
+        [broker] = pod["containers"]
+        self.assertEqual(broker["args"], ["ha", "jobs"])
+        env = {item["name"]: item["value"] for item in broker["env"]}
+        self.assertEqual(env["SPOOLTAIL_DATA"], "/data/broker")
+        self.assertEqual(env["SPOOLTAIL_REPLICA_DIR"], "/replicas")
+        self.assertEqual(env["SPOOLTAIL_REPLICA_INTERVAL_SECS"], "35")
+        self.assertEqual(env["SPOOLTAIL_REPLICA_KEEP"], "5")
+        self.assertEqual(broker["readinessProbe"]["httpGet"]["path"], "/readyz")
+        pvc = docs["PersistentVolumeClaim"]
+        self.assertEqual(pvc["spec"]["accessModes"], ["ReadWriteOncePod"])
+        self.assertEqual(pvc["spec"]["storageClassName"], "replicated")
+        self.assertEqual(pvc["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")
+
+    def test_ha_jobs_are_offline_and_restore_mounts_copies_read_only(self):
+        for op in ["initialize", "restore"]:
+            args = ["--set", "ha.operation=" + op, "--set", "persistence.existingClaim=target"]
+            if op == "restore":
+                args += ["--set", "ha.restore.sourceFenced=true,ha.restore.snapshot=snapshot-123",
+                         "--set-string", "ha.restore.sha256=" + "a" * 64]
+            result = self.ha(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            docs = {obj["kind"]: obj for obj in yaml.safe_load_all(result.stdout)}
+            self.assertCountEqual(docs, ["Service", "Job"])
+            spec = docs["Job"]["spec"]
+            self.assertEqual(spec["backoffLimit"], 0)
+            pod = spec["template"]["spec"]
+            self.assertEqual(pod["restartPolicy"], "Never")
+            self.assertFalse(pod["automountServiceAccountToken"])
+            [job] = pod["containers"]
+            volumes = {v["name"]: v for v in pod["volumes"]}
+            self.assertEqual(volumes["data"]["persistentVolumeClaim"]["claimName"], "target")
+            self.assertEqual([s["key"] for s in volumes["bridge"]["secret"]["items"]], ["access.json"])
+            self.assertNotIn("ports", job)
+            if op == "initialize":
+                self.assertEqual(job["args"], ["ha-init", "jobs"])
+                self.assertNotIn("replicas", volumes)
+            else:
+                self.assertEqual(job["args"], ["restore-ha", "jobs", "/replicas/snapshot-123",
+                                               "a" * 64, "3600", "--source-fenced"])
+                self.assertTrue(volumes["replicas"]["persistentVolumeClaim"]["readOnly"])
+
+    def test_ha_rejects_unprotected_or_ambiguous_storage(self):
+        for value in ["ha.cluster=", "brokerAccess=false", "replicaClaim=",
+                      "persistence.storageClassName=", "persistence.keep=false",
+                      "ha.operation=restore", "ha.replicaKeep=0", "ha.replicaIntervalSeconds=0",
+                      "ha.operation=restore,ha.restore.snapshot=../snapshot-123",
+                      "ha.operation=restore,ha.restore.snapshot=snapshot-123,ha.restore.sha256=" + "a"*64]:
+            with self.subTest(value=value):
+                self.assertNotEqual(self.ha("--set", value).returncode, 0)
+        self.assertNotEqual(template("--set", "ha.operation=initialize").returncode, 0)
+
     def test_invalid_values_fail_closed(self):
         for flag, value in [
             ("--set-string", "bridgeSecretName=wrong/name"),

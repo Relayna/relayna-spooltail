@@ -11,6 +11,7 @@ Spooltail stores tasks and events on one volume. A pool of workers can share a q
 | Goal | Guide |
 | --- | --- |
 | Resume a Bridge job after a restart | [Bridge walkthrough](bridge.md) · [SDK integration](clients.md#private-bridge-checkpoints) |
+| Recover after a host or disk failure | [Single-writer high availability](ha.md) · [Upgrade to 1.3.0](deployment.md#upgrade-to-130) |
 | Protect tenant data and recover a broker | [Access, standby and snapshots](recovery.md) · [Upgrade to 1.0.0](deployment.md#upgrade-to-100) |
 | Operate queues without a browser | [Native CLI and JSON output](cli.md) |
 | Run a worker and see its result | [Local walkthrough](quickstart.md) · [Python client](clients.md#python-client) |
@@ -24,10 +25,11 @@ When reading the repository directly, open the interactive HTML file locally. To
 
 ## Version and scope
 
-The walkthrough uses **1.2.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
+The walkthrough uses **1.3.0 from source**. The [0.1.0 release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.1.0) includes the Python wheel, native decoder source, broker archive and Helm chart 0.2.0. For Bridge support, build the broker and Python client from this checkout.
 
 | Version | What to check |
 | --- | --- |
+| Broker, CLI and Python client 1.3.0 | [Recover a fenced writer, monitor recovery copies and restore a lost disk](ha.md). |
 | Broker, CLI and Python client 1.2.0 | [Reclaim completed work](storage.md#reclaim-completed-work) and [forecast disk pressure](operations.md#forecast-disk-pressure). |
 | Broker, CLI and Python client 1.1.0 | [Monitor requests, configure traces and drain the broker](operations.md). |
 | Broker, CLI and Python client 1.0.0 | [Protect a tenant, start a standby and verify replicas](recovery.md). |
@@ -39,11 +41,11 @@ The walkthrough uses **1.2.0 from source**. The [0.1.0 release](https://github.c
 | Broker and Python client 0.0.9 | The dashboard is opt-in. Upgrade both for dead-letter reasons. Earlier events can lack reasons or lease history. |
 | 0.0.8 | Blocking claims require `WaitClaim`. Use an immediate claim with older brokers. |
 | 0.0.7 | Feedback sealing needs support on both sides. Keep the feedback history through finalization. |
-| Helm chart 1.2.0 | The chart in this checkout defaults to broker 1.2.0. Supply a locally built image until that version is published. |
+| Helm chart 1.3.0 | The chart in this checkout defaults to broker 1.3.0. Supply a locally built image until that version is published. |
 
 See the [changelog](https://github.com/Relayna/relayna-spooltail/blob/main/CHANGELOG.md) for upgrade details. The `spooltail.v1` schema names the gRPC service contract. The portable `relayna-spooltail` wheel provides the async client. The optional native decoder accelerates selected replay reads.
 
-**Deployment limits.** Run one writer per data directory. Broker authentication is opt-in. Restrict access to the HTTP API, dashboard and gRPC listener. The dashboard can expose payloads and requeue work. Disk replication still requires a single broker and downtime during reattachment. The standby handles local process failure only. Snapshot recovery can lose later writes. General work-topic payload reclamation remains unsupported.
+**Deployment limits.** Run one writer per data directory. Broker authentication is opt-in. Restrict access to the HTTP API, dashboard and gRPC listener. The dashboard can expose payloads and requeue work. Disk replication still requires a single broker and downtime during reattachment. The standby handles local process failure only. Snapshot recovery can lose later writes.
 
 ## Where Relayna fits
 

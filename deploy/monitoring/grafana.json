@@ -347,6 +347,62 @@
           "expr": "spooltail_coordinator_reusable_bytes"
         }
       ]
+    },
+    {
+      "type": "timeseries",
+      "id": 11,
+      "title": "HA recovery copy age",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}} age",
+          "expr": "spooltail_ha_replica_age_seconds >= 0"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 12,
+      "title": "HA recovery copy lag",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}} offsets",
+          "expr": "spooltail_ha_replica_lag_offsets >= 0"
+        }
+      ]
     }
   ]
 }

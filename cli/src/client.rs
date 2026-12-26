@@ -114,7 +114,7 @@ impl Api {
         let parts: Vec<_> = path.split('/').collect();
         if !matches!(
             parts.first(),
-            Some(&("topics" | "queues" | "partitions" | "tasks" | "stats" | "dashboard"))
+            Some(&("topics" | "queues" | "partitions" | "tasks" | "stats" | "ha" | "dashboard"))
         ) || matches!(parts.last(), Some(&("next" | "events")))
             || path.contains(['%', '#', '\\'])
         {

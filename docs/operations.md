@@ -1,6 +1,6 @@
 # Monitor and drain a broker
 
-Spooltail 1.2.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
+Spooltail 1.3.0 serves probes and Prometheus metrics on the HTTP listener. Use a private network and [broker access](recovery.md#isolate-a-tenant). The two probe routes are public even on a protected broker. They return an empty body and carry no tenant, version or storage details.
 
 | Request | Success | What to do on failure |
 | --- | --- | --- |
@@ -38,6 +38,8 @@ curl -fsS "$base/metrics" | grep '^spooltail_work_'
 Press Ctrl+C in the first terminal to drain. Wait for exit before reopening the directory.
 
 ## Configure monitoring
+
+For an [HA writer](ha.md#monitor-recovery-copies), track `spooltail_ha_writer_epoch` and `spooltail_ha_recovery_milliseconds` across activations. The `spooltail_ha_replica_` series report `available`, `age_seconds`, `lag_offsets`, `copying` and `failures_total`. Availability means a verified receipt is recorded on the primary. Age and lag are -1 until then. Alert on a missing or stale receipt and on failed cycles. Include a restore drill in the operating schedule.
 
 Use the [example Prometheus configuration](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/monitoring/prometheus.yml) with the [alert rules](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/monitoring/spooltail.rules.yml) beside it. Replace the sample target, CA and client certificate paths. Use a private HTTPS gateway that authenticates Prometheus, permits only `GET /metrics`, strips incoming authorization and supplies the operator key upstream. Keep that key out of scrape configuration and dashboard clients. Import the [Grafana dashboard](https://github.com/Relayna/relayna-spooltail/blob/main/deploy/monitoring/grafana.json) and choose the Prometheus data source.
 

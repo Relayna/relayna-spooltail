@@ -6,7 +6,7 @@ Run one broker with the Python client from the same checkout. A worker finishes 
 
 Use two terminals in the **repository root** on a Unix host. You need Rust and Cargo (tested with 1.95), a C compiler and linker, Python 3.11, uv, curl and network access for dependencies. The dashboard needs a modern browser. No external services or credentials are required.
 
-Use the [1.2.0 source tree](index.md#version-and-scope) for the broker and client. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
+Use the [1.3.0 source tree](index.md#version-and-scope) for the broker and client. If you need a checkout, run `git clone https://github.com/Relayna/relayna-spooltail.git` and then `cd relayna-spooltail`.
 
 Use clean shells without existing `SPOOLTAIL_*` settings. Choose two unused loopback ports. This walkthrough leaves broker authentication off. This exercise explicitly disables gRPC TLS and enables a dashboard that can read payloads and requeue work. Keep both listeners on loopback and use synthetic data.
 
@@ -29,7 +29,7 @@ start_demo_broker
 The version and startup lines on the fresh volume were as follows.
 
 ```text
-spooltail 1.2.0
+spooltail 1.3.0
 Listening 127.0.0.1:22473 recovered_frames=0
 gRPC listening on http://127.0.0.1:22474
 ```
@@ -75,7 +75,7 @@ PY
 The client printed the following on an empty volume. Offsets can differ if other records are present.
 
 ```text
-relayna-spooltail 1.2.0
+relayna-spooltail 1.3.0
 claimed 1 generation 1
 completed 3
 next claim None

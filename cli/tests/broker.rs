@@ -82,6 +82,7 @@ fn queue_lifecycle_in_both_index_modes() {
         let doctor = b.ok(&["doctor"]);
         assert_eq!(doctor["queue_discovery"], "registered");
         assert_eq!(doctor["auth"], "none");
+        assert_eq!(b.call(&["request", "/ha"], 1)["http_status"], 404);
         assert_eq!(
             b.call(&["queue", "create", "audit", "workers"], 1)["http_status"],
             400

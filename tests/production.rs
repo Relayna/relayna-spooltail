@@ -383,3 +383,6 @@ async fn volume_limit_blocks_new_work_and_retention_survives_restart() -> Result
     broker.stop("-TERM").await?;
     Ok(())
 }
+
+#[path = "production/ha.rs"]
+mod ha;
