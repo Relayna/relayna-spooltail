@@ -5,6 +5,7 @@ mod bench_lock;
 mod bench_tls;
 mod bridge;
 mod claim_wait;
+mod cluster;
 mod dashboard;
 mod feedback;
 mod grpc;
@@ -56,6 +57,7 @@ use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone)]
 struct Broker {
+    leader: Option<Arc<cluster::Leader>>,
     // A pending copy waits for admitted publishers, then pins a consistent
     // prefix before more writes enter. Payload copying runs outside this gate.
     copy_gate: Option<Arc<tokio::sync::RwLock<()>>>,
@@ -69,6 +71,7 @@ struct Broker {
 impl Broker {
     fn new(store: Store) -> Self {
         Self {
+            leader: None,
             copy_gate: store.ha.as_ref().map(|_| Arc::default()),
             telemetry: Arc::default(),
             stop: Default::default(),
@@ -97,27 +100,27 @@ impl Broker {
         &self,
         f: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            with_store(&store, |store| {
+        self.blocking(false, move |b| {
+            let store = &b.store;
+            with_store(store, |store| {
                 store.ensure_readable()?;
                 f(store)
             })
         })
-        .await?
+        .await
     }
     async fn move_task(&self, task: String, from: u32, to: u32) -> Result<()> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let (journal, grouped) = with_store(&store, |s| {
+        self.blocking(false, move |b| {
+            let store = &b.store;
+            let (journal, grouped) = with_store(store, |s| {
                 Ok::<_, anyhow::Error>((s.journal(from)?, s.groups_journal_sync()))
             })?;
             // Grouped appends may need the journal again to sync. The metadata
             // lock and in-flight marker fence their ownership changes directly.
             let _writer = (!grouped).then(|| journal.blocking_lock());
-            with_idle_task(&store, &task, |s| s.move_task(&task, from, to))
+            with_idle_task(store, &task, |s| s.move_task(&task, from, to))
         })
-        .await?
+        .await
     }
 }
 
@@ -224,7 +227,7 @@ async fn publish_frame(
         Some(gate) => Some(gate.clone().read_owned().await),
         None => None,
     };
-    tokio::task::spawn_blocking(move || {
+    b.blocking(true, move |b| {
         let _permit = permit;
         let task = frame.key()?.0.to_owned();
         let cancellation = matches!(intent, Some(TaskIntent::Cancellation(_)));
@@ -297,17 +300,17 @@ async fn publish_frame(
                         }
                         staged.wait()
                     });
-                    break finish_publish(&b, &frame, partition, write, started)?;
+                    break finish_publish(b, &frame, partition, write, started)?;
                 }
                 Some(Prepared::Write(body)) => {
                     let write = journal.append(&frame, partition, &body);
-                    break finish_publish(&b, &frame, partition, write, started)?;
+                    break finish_publish(b, &frame, partition, write, started)?;
                 }
             }
         };
         Ok(position)
     })
-    .await?
+    .await
 }
 fn finish_publish(
     b: &Broker,
@@ -410,6 +413,9 @@ fn feed(b: Broker, topic: String, task: String, after: Option<String>) -> Feed {
             match notice {
                 Ok((offset, _)) if offset <= position => continue,
                 Ok((offset, delivery)) if channel.can_deliver_after(position) => {
+                    // Local append wakes this channel before the blocking writer
+                    // releases its quorum gate. Wait for that commit before yield.
+                    if b.leader.is_some() && b.run(|_| Ok(())).await.is_err() { return; }
                     position = offset;
                     let terminal = delivery.terminal;
                     yield delivery;
@@ -824,7 +830,7 @@ fn read_service_rules(store: &mut Store) -> Result<()> {
     )
 }
 
-const USAGE: &str = "Usage: spooltail [--help | --version | standby | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
+const USAGE: &str = "Usage: spooltail [--help | --version | standby | cluster-init CONFIG | cluster CONFIG | cluster-status CONFIG | cluster-ready CONFIG | ha-init CLUSTER | ha CLUSTER | restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced | restore SNAPSHOT SHA256 | expire-before TOPIC FIRST_OFFSET]";
 
 const HELP: &str = "Start the single-node broker by running spooltail with no arguments.
 
@@ -832,6 +838,10 @@ Commands
   -h, --help                       Show this help without opening broker storage
   -V, --version                    Print the broker version
   standby                          Wait for the active writer to exit, then take over
+  cluster-init CONFIG              Initialize an empty voter directory
+  cluster CONFIG                   Join a three-member quorum, serve if elected
+  cluster-ready CONFIG             Check recent synchronization of this voter
+  cluster-status CONFIG            Query all voter ballots and accepted sequences
   ha-init CLUSTER                  Enroll a protected volume offline
   ha CLUSTER                       Wait for exclusive ownership, recover and serve
   restore-ha CLUSTER SNAPSHOT SHA256 MAX_AGE_SECS --source-fenced
@@ -865,6 +875,25 @@ Example
   SPOOLTAIL_DATA=./data spooltail
 
 See README.md for retention, partitioning, gRPC and worker setup.";
+
+fn shutdown_signal() -> Result<impl Future<Output = std::io::Result<()>>> {
+    #[cfg(unix)]
+    let shutdown = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            std::io::Result::Ok(())
+        }
+    };
+    #[cfg(not(unix))]
+    let shutdown = tokio::signal::ctrl_c();
+    Ok(shutdown)
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -922,6 +951,14 @@ async fn main() -> Result<()> {
             );
             None
         }
+        [cmd, _]
+            if matches!(
+                cmd.as_str(),
+                "cluster" | "cluster-init" | "cluster-status" | "cluster-ready"
+            ) =>
+        {
+            None
+        }
         [cmd] if cmd == "standby" => None,
         [] => None,
         _ => anyhow::bail!("{USAGE}\nRun spooltail --help for configuration and examples."),
@@ -931,6 +968,56 @@ async fn main() -> Result<()> {
     let access = access::Access::from_env()?;
     let replica_dir = std::env::var_os("SPOOLTAIL_REPLICA_DIR");
     let data = DiskPath::new(&dir);
+    let mut early_shutdown = None;
+    let active = match args.as_slice() {
+        [cmd, file]
+            if matches!(
+                cmd.as_str(),
+                "cluster" | "cluster-init" | "cluster-status" | "cluster-ready"
+            ) =>
+        {
+            anyhow::ensure!(
+                matches!(cmd.as_str(), "cluster-status" | "cluster-ready")
+                    || std::env::var_os("SPOOLTAIL_DATA").is_some(),
+                "cluster requires SPOOLTAIL_DATA"
+            );
+            anyhow::ensure!(
+                mode.as_deref().unwrap_or("shared") == "shared",
+                "cluster requires shared indexes"
+            );
+            if cmd != "cluster" {
+                cluster::start(cmd, file, data, &access)?;
+                return Ok(());
+            }
+            // A follower can spend its entire life in election. Install the
+            // signal handler before starting it, especially as container PID 1.
+            // A dedicated thread, like the peer listener, can exit with the
+            // process without holding Tokio's blocking pool open on shutdown.
+            let mut signal = Box::pin(shutdown_signal()?);
+            let (send, recv) = tokio::sync::oneshot::channel();
+            let (file, root, keys) = (file.clone(), data.to_path_buf(), access.clone());
+            std::thread::spawn(move || {
+                let _ = send.send(cluster::start("cluster", &file, &root, &keys));
+            });
+            let elected = tokio::select! {
+                result=&mut signal=>return Ok(result?),
+                result=recv=>result??,
+            };
+            early_shutdown = Some(signal);
+            elected
+        }
+        _ => {
+            anyhow::ensure!(
+                !data.join("quorum.sqlite").try_exists()?
+                    && !data
+                        .parent()
+                        .is_some_and(|p| p.join("quorum.sqlite").exists()),
+                "voter data requires cluster mode"
+            );
+            None
+        }
+    };
+    let data = active.as_ref().map_or(data, |a| a.workspace.path());
     let mut schedule = None;
     let mut store = match args.as_slice() {
         [cmd, id] if cmd == "ha-init" => {
@@ -987,8 +1074,12 @@ async fn main() -> Result<()> {
     if dashboard {
         operations::init(&mut store)?;
     }
+    if let Some(a) = &active {
+        a.leader.activate(&mut store)?;
+    }
     let recovered = store.recovered_frames;
     let broker = Broker {
+        leader: active.as_ref().map(|a| a.leader.clone()),
         telemetry: Arc::new(telemetry::Telemetry::from_env()?),
         ..Broker::new(store)
     };
@@ -1096,6 +1187,11 @@ async fn main() -> Result<()> {
     let app = app.route("/bench/store-lock", get(bench_lock::snapshot));
     #[cfg(feature = "bench-transports")]
     let app = app.route("/bench/ping", get(|| async { StatusCode::NO_CONTENT }));
+    let app = if broker.leader.is_some() {
+        app.route("/cluster", get(cluster::inspect))
+    } else {
+        app
+    };
     let app = if schedule.is_some() {
         app.route("/ha", get(ha::inspect))
     } else {
@@ -1138,21 +1234,10 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("bind broker listener")?;
-    #[cfg(unix)]
-    let shutdown = {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        async move {
-            tokio::select! {
-                _ = terminate.recv() => {},
-                _ = interrupt.recv() => {},
-            }
-            std::io::Result::Ok(())
-        }
+    let shutdown = match early_shutdown {
+        Some(signal) => signal,
+        None => Box::pin(shutdown_signal()?),
     };
-    #[cfg(not(unix))]
-    let shutdown = tokio::signal::ctrl_c();
     println!(
         "Listening {} recovered_frames={recovered}",
         listener.local_addr()?

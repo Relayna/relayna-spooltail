@@ -1,6 +1,6 @@
 site_name: Relayna Spooltail
 site_url: https://relayna.github.io/relayna-spooltail/
-site_description: Run the single-node broker, deliver work and replay task events.
+site_description: Run a single broker or a three-member cluster, deliver work and replay task events.
 repo_name: Relayna/relayna-spooltail
 repo_url: https://github.com/Relayna/relayna-spooltail
 strict: true
@@ -67,6 +67,8 @@ nav:
       - Docker and Helm: deployment.md
       - Access and recovery: recovery.md
       - High availability: ha.md
+      - Three-member replication: cluster.md
+      - Replication on Kubernetes: kubernetes.md
       - AKS recovery: aks-recovery.md
   - Engineering:
       - Storage design: design.md

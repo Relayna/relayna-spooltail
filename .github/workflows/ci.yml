@@ -104,6 +104,11 @@ jobs:
       - name: Check targeted wakes across a broker restart
         run: uv run --python 3.11 --script tests/deferred_wake.py --tasks 32
 
+      - name: Check provider recovery after quorum failover
+        run: uv run --project python --locked --no-editable python tests/cluster_execution.py
+      - name: Check large replication, stalled voter and failover
+        run: uv run --project python --locked --no-editable python tests/cluster_large.py
+
       - name: Test TypeScript client and React hooks against the release broker
         working-directory: typescript
         run: |

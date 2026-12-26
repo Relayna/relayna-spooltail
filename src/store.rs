@@ -235,6 +235,7 @@ pub struct Store {
     pub(crate) live: crate::live::LiveTasks,
     // Only for plain address rows that can be rebuilt in order from one synced journal.
     single_journal_index: Option<Connection>,
+    pub(crate) replication: Option<BTreeSet<(u32, u64)>>,
     dir: PathBuf,
     pub(crate) packed: Manifest,
     pub(crate) space: Space,
@@ -595,6 +596,7 @@ impl Store {
             activity: None,
             claim_waiters: Default::default(),
             single_journal_index,
+            replication: None,
             packed,
             space: Space::default(),
             audit_only,
@@ -612,6 +614,19 @@ impl Store {
             split,
             payload_reads: Default::default(),
         })
+    }
+
+    pub(crate) fn enable_replication(&mut self) -> Result<()> {
+        self.single_journal_index = None;
+        self.db.pragma_update(None, "wal_autocheckpoint", 0)?;
+        self.replication = Some(BTreeSet::new());
+        Ok(())
+    }
+
+    pub(crate) fn dirty_segment(&mut self, p: u32, n: u64) {
+        if let Some(changes) = &mut self.replication {
+            changes.insert((p, n));
+        }
     }
 
     pub(crate) fn ensure_writable(&self) -> Result<()> {
@@ -684,6 +699,7 @@ impl Store {
         // address rows. From here offsets may interleave across physical journals.
         self.single_journal_index = None;
         self.journals.insert(partition, Partition::new(journal));
+        self.dirty_segment(partition, 0);
         Ok(())
     }
 
@@ -1090,6 +1106,7 @@ impl Store {
         let task = frame.key()?.0;
         let mut wake_topic = self.work.wake_topic(&frame.topic);
         let result = write.and_then(|address| {
+            self.dirty_segment(partition, address.segment);
             if let Some(offset) = frame.offset {
                 self.ensure_writable()?;
                 ensure!(

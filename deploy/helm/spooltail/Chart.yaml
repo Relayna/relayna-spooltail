@@ -1,6 +1,6 @@
 apiVersion: v2
 name: spooltail
-description: Single-node Spooltail task broker
+description: Spooltail task broker with standalone, storage-fenced and three-voter modes
 type: application
-version: 1.6.0
-appVersion: "1.6.0"
+version: 2.0.0
+appVersion: "2.0.0"

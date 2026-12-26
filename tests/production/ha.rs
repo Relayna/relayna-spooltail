@@ -228,16 +228,26 @@ async fn automatic_copies_retry_rotate_and_require_guarded_restore() -> Result<(
         .await?
         .error_for_status()?;
     drop(lock);
-    let manual: Value = serde_json::from_str(
-        &client
-            .post(format!("{url}/replicas"))
-            .bearer_auth(OP)
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?,
-    )?;
+    // The automatic retry can acquire replica.lock immediately after we
+    // release it. Honor the API's busy response while the copy completes.
+    let manual: Value = timeout(Duration::from_secs(5), async {
+        loop {
+            let response = client
+                .post(format!("{url}/replicas"))
+                .bearer_auth(OP)
+                .send()
+                .await?;
+            if response.status() == StatusCode::CONFLICT {
+                assert!(response.text().await?.contains("snapshot busy"));
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                continue;
+            }
+            return Ok::<Value, anyhow::Error>(serde_json::from_str(
+                &response.error_for_status()?.text().await?,
+            )?);
+        }
+    })
+    .await??;
     let mut seen = std::collections::BTreeSet::new();
     let latest = timeout(Duration::from_secs(15), async {
         loop {

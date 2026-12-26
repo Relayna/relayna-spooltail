@@ -6,6 +6,22 @@
     "names": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
   },
   "properties": {
+    "replication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "cluster", "operation", "peerSecrets", "clusterDomain", "accessMode", "topologyKey", "routerImage"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "cluster": {"$ref": "#/properties/ha/properties/cluster"},
+        "operation": {"enum": ["initialize", "serve"]},
+        "peerSecrets": {"type": "array", "uniqueItems": true, "maxItems": 3,
+          "items": {"allOf": [{"$ref": "#/properties/bridgeSecretName"}, {"minLength": 1}]}},
+        "clusterDomain": {"allOf": [{"$ref": "#/properties/bridgeSecretName"}, {"minLength": 1}]},
+        "accessMode": {"enum": ["ReadWriteOncePod", "ReadWriteOnce"]},
+        "topologyKey": {"type": "string"},
+        "routerImage": {"type": "string", "minLength": 1}
+      }
+    },
     "ha": {
       "type": "object",
       "additionalProperties": false,

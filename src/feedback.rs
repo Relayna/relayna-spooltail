@@ -68,49 +68,50 @@ pub(crate) async fn seal(
         offset: request.offset,
         generation: request.generation,
     };
-    tokio::task::spawn_blocking(move || {
-        let task: String = with_store(&broker.store, |store| {
-            store.ensure_writable()?;
-            store
-                .db
-                .query_row(
-                    "SELECT task FROM records WHERE topic=? AND offset=?",
-                    params![lease.topic, lease.offset],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(stale_lease)
-        })?;
-        loop {
-            let journal = with_store(&broker.store, |store| {
-                if store.split.is_some() {
-                    return Ok::<_, anyhow::Error>(None);
-                }
-                let partition = store.task_partition(&task)?;
-                Ok(Some((partition, store.journal(partition)?)))
+    broker
+        .blocking(false, move |broker| {
+            let task: String = with_store(&broker.store, |store| {
+                store.ensure_writable()?;
+                store
+                    .db
+                    .query_row(
+                        "SELECT task FROM records WHERE topic=? AND offset=?",
+                        params![lease.topic, lease.offset],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(stale_lease)
             })?;
-            // Shared mode holds the partition's writer lock through publication.
-            // In split mode, wait for this task's in-flight append under the store lock.
-            let result = match journal {
-                None => with_idle_task(&broker.store, &task, |store| {
-                    store.seal_feedback(&task, &lease, &request)
-                })?,
-                Some((partition, journal)) => {
-                    let _writer = journal.blocking_lock();
-                    let result = with_store(&broker.store, |store| {
-                        if store.task_partition(&task)? != partition {
-                            return Ok::<_, anyhow::Error>(None);
-                        }
-                        store.seal_feedback(&task, &lease, &request).map(Some)
-                    })?;
-                    let Some(result) = result else { continue };
-                    result
-                }
-            };
-            return Ok(result);
-        }
-    })
-    .await?
+            loop {
+                let journal = with_store(&broker.store, |store| {
+                    if store.split.is_some() {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    let partition = store.task_partition(&task)?;
+                    Ok(Some((partition, store.journal(partition)?)))
+                })?;
+                // Shared mode holds the partition's writer lock through publication.
+                // In split mode, wait for this task's in-flight append under the store lock.
+                let result = match journal {
+                    None => with_idle_task(&broker.store, &task, |store| {
+                        store.seal_feedback(&task, &lease, &request)
+                    })?,
+                    Some((partition, journal)) => {
+                        let _writer = journal.blocking_lock();
+                        let result = with_store(&broker.store, |store| {
+                            if store.task_partition(&task)? != partition {
+                                return Ok::<_, anyhow::Error>(None);
+                            }
+                            store.seal_feedback(&task, &lease, &request).map(Some)
+                        })?;
+                        let Some(result) = result else { continue };
+                        result
+                    }
+                };
+                return Ok(result);
+            }
+        })
+        .await
 }
 
 fn stale_lease() -> anyhow::Error {

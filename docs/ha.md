@@ -9,13 +9,13 @@ Use this mode for a protected Spooltail broker on a replicated block volume. Kub
 | Disk lost or damaged | An operator fences the old deployment and restores a verified copy onto a new disk. | All changes after the selected capture point, including settlements and private checkpoints. |
 | Copy storage unavailable during operation | The broker reports the error and retries. | The recovery point ages until a copy succeeds. Both volumes must be mountable to start the pod. |
 
-Spooltail runs one writer and has no broker quorum. A writer epoch identifies an activation on one volume. It cannot fence a machine with an independent copy of the disk. A hung writer keeps its lock. Never delete the lock, run brokers on cloned volumes concurrently, or share the SQLite WAL across hosts.
+This profile relies on storage fencing. For majority commits across independent disks see [three-member replication](cluster.md). A writer epoch identifies an activation on one volume. It cannot fence a machine with an independent copy of the disk. A hung writer keeps its lock. Never delete the lock, run brokers on cloned volumes concurrently, or share the SQLite WAL across hosts.
 
 ## Install on Kubernetes
 
 Use a replicated CSI block storage class with a local filesystem, durable sync, exclusive attachment and [ReadWriteOncePod support](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes). The chart requests that mode for new HA claims. Check the actual replication and fencing guarantees of the selected class. Existing claims keep their own access mode. Review [node shutdown and recovery](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/) with the cluster operator. If the old host might still issue writes, keep the replacement offline until fencing is confirmed.
 
-Provision a separate, private replica PVC accessible from the recovery zone. Give UID/GID 10001 access to both filesystems. Size the second PVC for at least one more full copy than the retention count, plus staging space and manual copies. Configure the [production Secret and private network](deployment.md#install-the-production-profile). Keep the same namespace, cluster identifier and PVC identity across upgrades. Use your own image repository with a 1.6.0 image until one is published.
+Provision a separate, private replica PVC accessible from the recovery zone. Give UID/GID 10001 access to both filesystems. Size the second PVC for at least one more full copy than the retention count, plus staging space and manual copies. Configure the [production Secret and private network](deployment.md#install-the-production-profile). Keep the same namespace, cluster identifier and PVC identity across upgrades. Use your own image repository with a 2.0.0 image until one is published.
 
 For a **new** installation, create a local values file like this one. Replace the sample identifiers before installing.
 

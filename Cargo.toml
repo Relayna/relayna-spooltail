@@ -1,9 +1,9 @@
 [package]
 name = "spooltail"
-version = "1.6.0"
+version = "2.0.0"
 edition = "2024"
 publish = false
-description = "Single-node Rust broker for durable work queues and replayable topics"
+description = "Single-writer Rust broker for durable work queues and replayable topics"
 
 [features]
 bench-lock-timing = []
@@ -26,6 +26,7 @@ prometheus = { version = "0.14", default-features = false }
 tokio-util = { version = "0.7", features = ["rt"] }
 prost = "0.14"
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

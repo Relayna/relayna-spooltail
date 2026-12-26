@@ -1,0 +1,203 @@
+{{- $r := .Values.replication }}
+{{- if and (not $r.enabled) (ne $r.operation "serve") }}
+{{- fail "replication.operation requires replication.enabled" }}
+{{- end }}
+{{- if $r.enabled }}
+{{- if or .Values.ha.enabled .Values.replicaClaim .Values.persistence.existingClaim (not .Values.persistence.keep) }}
+{{- fail "replication requires persistence.keep and independent claims, without ha.enabled, replicaClaim or persistence.existingClaim" }}
+{{- end }}
+{{- if or (not .Values.brokerAccess) (empty .Values.bridgeSecretName) (empty $r.cluster) (ne (len $r.peerSecrets) 3) (has .Values.bridgeSecretName $r.peerSecrets) }}
+{{- fail "replication requires brokerAccess, bridgeSecretName, replication.cluster and three separate peerSecrets" }}
+{{- end }}
+{{- $init := eq $r.operation "initialize" }}
+{{- $name := .Release.Name }}
+{{- $peers := list }}
+{{- range $i := until 3 }}
+{{- $dns := include "spooltail.voterDNS" (list $ $i) }}
+{{- if gt (len $dns) 253 }}{{ fail "replication peer DNS name exceeds 253 characters" }}{{ end }}
+{{- $peers = append $peers (printf "%s:7480" $dns) }}
+{{- end }}
+{{- if not $init }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-peers
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ $name }}
+    app.kubernetes.io/component: voter
+  ports:
+    - {name: peer, port: 7480, targetPort: peer}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}-voters
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: voter
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-voters
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: voter
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $name }}
+              app.kubernetes.io/component: voter
+      ports: [{port: 7480}]
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $name }}
+              app.kubernetes.io/component: router
+      ports: [{port: 7474}, {port: 7443}]
+{{- end }}
+{{- range $i, $secret := $r.peerSecrets }}
+{{- $slot := printf "%s-v%d" $name $i }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $slot }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ $r.accessMode }}]
+  {{- with $.Values.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $.Values.persistence.size | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+immutable: true
+metadata:
+  name: {{ $slot }}
+data:
+  member.json: |
+    {{- dict "cluster" $r.cluster "node" $i "peers" $peers "ca" "/etc/spooltail/peer/ca.crt" "cert" "/etc/spooltail/peer/tls.crt" "key" "/etc/spooltail/peer/tls.key" | toPrettyJson | nindent 4 }}
+---
+apiVersion: {{ ternary "batch/v1" "apps/v1" $init }}
+kind: {{ ternary "Job" "StatefulSet" $init }}
+metadata:
+  name: {{ $slot }}{{ if $init }}-init{{ end }}
+spec:
+  {{- if $init }}
+  backoffLimit: 0
+  {{- else }}
+  replicas: 1
+  serviceName: {{ $name }}-peers
+  updateStrategy:
+    type: OnDelete
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: voter
+      spooltail.io/slot: {{ $i | quote }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spooltail
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/component: {{ ternary "initialize" "voter" $init }}
+        spooltail.io/slot: {{ $i | quote }}
+    spec:
+      {{- if $init }}
+      restartPolicy: Never
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ add 10 $.Values.drainSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $r.topologyKey }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: {{ . | quote }}
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: {{ $name }}
+                  app.kubernetes.io/component: {{ ternary "initialize" "voter" $init }}
+      {{- end }}
+      containers:
+        - name: broker
+          image: {{ printf "%s:%s" $.Values.image.repository (default $.Chart.AppVersion $.Values.image.tag) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: [{{ ternary "cluster-init" "cluster" $init | quote }}, /etc/spooltail/config/member.json]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          {{- with $.Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- include "spooltail.env" $ | nindent 12 }}
+          {{- if not $init }}
+          ports:
+            - {name: peer, containerPort: 7480}
+            - {name: http, containerPort: 7474}
+            - {name: grpc, containerPort: 7443}
+          startupProbe:
+            tcpSocket: {port: peer}
+            periodSeconds: 5
+            failureThreshold: {{ $.Values.startupFailureThreshold }}
+          livenessProbe:
+            tcpSocket: {port: peer}
+            periodSeconds: 15
+            failureThreshold: 4
+          readinessProbe:
+            exec:
+              command: [spooltail, cluster-ready, /etc/spooltail/config/member.json]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          {{- end }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /etc/spooltail/config, readOnly: true}
+            - {name: peer, mountPath: /etc/spooltail/peer, readOnly: true}
+            - {name: bridge, mountPath: /etc/spooltail/bridge, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $slot }}
+        - name: config
+          configMap:
+            name: {{ $slot }}
+        - name: peer
+          secret:
+            secretName: {{ $secret | quote }}
+            defaultMode: 288
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        {{- include "spooltail.bridge" $ | nindent 8 }}
+{{- end }}
+{{- end }}

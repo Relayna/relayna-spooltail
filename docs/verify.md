@@ -53,6 +53,14 @@ The TypeScript suite starts a protected release broker on a fresh loopback port.
 
 Run `uv run --project python --locked --no-editable python tests/execution_acceptance.py` against the release build. It starts fresh TLS brokers with both index modes, kills and reopens the broker between attempts, races a refusal against approval, simulates lost reservation and provider responses and checks retry, cancellation and renewal behavior. It also checks completed replay against the live history, rejects divergent handlers and counts provider calls. It restarts during child joins and compensation and verifies stable budgets, ordered results and unique output chunks. The [report walkthrough](execution.md) exercises the same path interactively.
 
+## Three-member replication
+
+Run `cargo test --locked --all-features --test production cluster::` for TLS voter initialization, catch-up, leader loss, lease fencing, feedback seals, placement, stream checkpoints, a rolling restart and quorum loss during live delivery. Then build the release broker and run `uv run --project python --locked --no-editable python tests/cluster_execution.py`. That test kills the writer after dispatch and checks that the replacement reconciles the original provider key exactly once.
+
+Run `uv run --project python --locked --no-editable python tests/cluster_large.py` on Unix with several GiB of disposable disk space. It stalls a peer, writes more than 256 MiB of state and checks the transfer size of a small write. The test kills a receiver mid-transfer and verifies its disk still has the earlier sequence. It then checks catch-up, kills the leader, verifies the first and last payloads and publishes through the new leader. A second handoff verifies that a paused leader exits when it resumes. These process tests use separate loopback ports and temporary volumes. They do not certify mixed-version storage compatibility or performance on a real network.
+
+For a Kubernetes drill, follow the [two-phase installation](kubernetes.md) on an isolated test cluster. Confirm three synchronized voters and two ready routers. Publish through the Service and verify the event over TLS gRPC. Delete the current leader pod, reconnect through the Service and confirm the ballot advances, the same payload is readable, a second write succeeds and the old slot rejoins with its original PVC. Verify both disruption budgets recover. Repeat on your production storage class in a staging environment.
+
 ## Failover and restore
 
 Run `cargo test --locked --all-features --test production ha::` for real process takeover, stale worker rejection, copy failure and rotation, and guarded restore. Run `uv run --python 3.11 --script tests/helm_deployment.py` to check the serving and offline Job manifests.

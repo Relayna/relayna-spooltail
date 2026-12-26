@@ -568,6 +568,7 @@ impl Store {
         tx.execute("DELETE FROM packed_archive_gc", [])?;
         tx.commit()?;
         self.packed.insert((partition, segment), raw_len);
+        self.dirty_segment(partition, segment);
         Ok(())
     }
 }

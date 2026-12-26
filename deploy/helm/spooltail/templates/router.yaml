@@ -1,0 +1,124 @@
+{{- define "spooltail.router" -}}
+global
+  log stdout format raw local0 notice
+  maxconn 4096
+defaults
+  mode tcp
+  log global
+  timeout connect 2s
+  timeout check 3s
+  timeout client 1h
+  timeout server 1h
+resolvers kube
+  parse-resolv-conf
+  hold valid 5s
+  hold nx 1s
+  hold obsolete 1s
+frontend health
+  mode http
+  bind :8404
+  http-request return status 200 if { nbsrv(writer) gt 0 }
+  http-request return status 503
+# One health decision for both transports. Omitting the server port
+# preserves the incoming port, including end-to-end gRPC TLS.
+listen writer
+  bind :7474
+  bind :7443
+  option httpchk GET /readyz
+  http-check expect status 200
+  default-server check port 7474 inter 2s rise 1 fall 1 resolvers kube resolve-prefer ipv4 init-addr none init-state fully-down
+  {{- range $i := until 3 }}
+  server voter{{ $i }} {{ include "spooltail.voterDNS" (list $ $i) }}
+  {{- end }}
+{{- end }}
+{{- $r := .Values.replication }}
+{{- if and $r.enabled (eq $r.operation "serve") }}
+{{- $name := .Release.Name }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-router
+data:
+  haproxy.cfg: |
+    {{- include "spooltail.router" . | nindent 4 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}-router
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: router
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-router
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: router
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spooltail
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/component: router
+      annotations:
+        checksum/router: {{ include "spooltail.router" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ $r.topologyKey | default "kubernetes.io/hostname" | quote }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $name }}
+              app.kubernetes.io/component: router
+      containers:
+        - name: router
+          image: {{ $r.routerImage | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [haproxy, -W, -db, -f, /config/haproxy.cfg]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+          ports:
+            - {name: http, containerPort: 7474}
+            - {name: grpc, containerPort: 7443}
+            - {name: health, containerPort: 8404}
+          readinessProbe:
+            httpGet: {path: /ready, port: health}
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket: {port: health}
+            periodSeconds: 15
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}-router
+{{- end }}
