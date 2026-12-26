@@ -144,14 +144,14 @@ def fixture(directory, count):
     f = None
     try:
         for i in range(count):
+            # Only fixed ASCII and decimal counters go into these offline frames.
             task, eid = (
-                ("T7", "E41") if i == count // 2 else (f"other-{i % 16384}", f"F{i}")
+                (b"T7", b"E41") if i == count // 2 else (b"other-%d" % (i % 16384), b"F%d" % i)
             )
-            event = {
-                "topic": "status",
-                "event": {"task_id": task, "event_id": eid, "status": "running"},
-            }
-            body = json.dumps(event, separators=(",", ":")).encode()
+            body = (
+                b'{"topic":"status","event":{"task_id":"%s","event_id":"%s","status":"running"}}'
+                % (task, eid)
+            )
             frame = struct.pack("<II", len(body), zlib.crc32(body)) + body
             if f is None or end + len(frame) > 8 * 1024 * 1024:
                 if f:
