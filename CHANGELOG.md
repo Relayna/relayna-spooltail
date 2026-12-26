@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 - 2026-12-24
+
+[Bound storage growth](docs/storage.md#reclaim-completed-work) with opt-in work retirement, metadata expiry and a volume admission limit. The broker, CLI, Python packages and Helm chart move to 1.2.0.
+
+- Reclaim sealed, packed payloads and completed lease history once every declared work group has settled and audit retention has passed. Configure optional fingerprint and successful native checkpoint windows.
+- Inspect admission headroom and reusable coordinator pages over HTTP, gRPC and Prometheus. Forecast capacity with Grafana and the example alert rules.
+- Configure storage policies for new or existing PVCs. [Back up the volume before upgrading](docs/deployment.md#upgrade-to-120). Declared work groups persist on disk.
+
 ## 1.1.0 - 2026-12-23
 
 Operators can [monitor and drain Spooltail](docs/operations.md) without enabling the dashboard. The broker, CLI, Python packages and Helm chart move to 1.1.0. The 1.0.0 wire contract and volume format are unchanged.

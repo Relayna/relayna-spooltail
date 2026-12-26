@@ -597,6 +597,7 @@ impl Store {
     ) -> Result<Option<Claim>> {
         self.ensure_writable()?;
         valid_group(topic, group)?;
+        crate::lifecycle::check_group(&self.db, topic, group)?;
         if self.audit_only.contains(topic) {
             return Err(Problem::Invalid("audit-only topics cannot be claimed".into()).into());
         }

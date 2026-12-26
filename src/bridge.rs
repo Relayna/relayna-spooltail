@@ -169,6 +169,18 @@ impl Change {
                 self.receipt(frame)?.as_ref()
             ],
         )?;
+        if let Some(lease) = &frame.completion
+            && frame.event["status"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("completed"))
+        {
+            tx.execute(
+                "INSERT INTO pending_expiry SELECT ?1,?2,topic,?3 FROM work_lifecycle
+                 WHERE topic=?4 AND checkpoint_ms IS NOT NULL
+                   AND NOT EXISTS(SELECT 1 FROM bridge_effects WHERE namespace=?1 AND key=?2)",
+                params![self.namespace, self.key, lease.offset, lease.topic],
+            )?;
+        }
         Ok(())
     }
 }
@@ -190,6 +202,13 @@ pub(crate) fn finish(tx: &Transaction<'_>, offset: i64) -> Result<()> {
     tx.execute(
         "INSERT INTO bridge_receipts VALUES(?,?)",
         params![offset, receipt],
+    )?;
+    // Only successful native completions can arm expiry. A later checkpoint
+    // write invalidates this binding, even when it writes the same bytes.
+    tx.execute(
+        "INSERT INTO checkpoint_expiry(namespace,key,topic,work_offset)
+         SELECT namespace,key,topic,work_offset FROM pending_expiry WHERE namespace=? AND key=?",
+        params![namespace, key],
     )?;
     tx.execute(
         "DELETE FROM bridge_pending WHERE namespace=? AND key=?",

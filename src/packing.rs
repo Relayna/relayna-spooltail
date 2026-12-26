@@ -135,7 +135,7 @@ impl Drop for TemporaryPack {
     }
 }
 
-fn build(dir: &Path, segment: u64) -> Result<Option<u64>> {
+pub(crate) fn build(dir: &Path, segment: u64) -> Result<Option<u64>> {
     let raw = File::open(segment_path(dir, segment))?;
     let raw_len = raw.metadata()?.len();
     ensure!(
@@ -536,7 +536,12 @@ impl Store {
         Ok(())
     }
 
-    fn publish_packed(&mut self, partition: u32, segment: u64, raw_len: u64) -> Result<()> {
+    pub(crate) fn publish_packed(
+        &mut self,
+        partition: u32,
+        segment: u64,
+        raw_len: u64,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute(
             "INSERT INTO packed_segments VALUES (?,?,?)",

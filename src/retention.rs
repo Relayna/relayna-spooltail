@@ -36,6 +36,7 @@ CREATE INDEX IF NOT EXISTS archive_by_block ON archive_records(block_id);
 
 pub(crate) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(SCHEMA)?;
+    crate::lifecycle::init(db)?;
     Ok(())
 }
 
@@ -48,9 +49,14 @@ pub(crate) struct RetentionRule {
     retain_for: i64,
     #[serde(default)]
     paused: bool,
+    work_groups: Option<Vec<String>>,
+    dedup_for: Option<crate::lifecycle::Window>,
+    checkpoint_for: Option<crate::lifecycle::Window>,
 }
 
-fn duration_ms<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+pub(crate) fn duration_ms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i64, D::Error> {
     let value = String::deserialize(deserializer)?;
     let units = match value.as_bytes().last() {
         Some(b's') => 1_000,
@@ -74,7 +80,7 @@ fn duration_ms<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64,
         .ok_or_else(|| serde::de::Error::custom("expected a positive duration in range"))
 }
 
-fn parse_rules(value: &str) -> Result<BTreeMap<String, RetentionRule>> {
+pub(crate) fn parse_rules(value: &str) -> Result<BTreeMap<String, RetentionRule>> {
     let rules: BTreeMap<String, RetentionRule> = serde_json::from_str(value)?;
     for (topic, rule) in &rules {
         identifier(topic)?;
@@ -86,12 +92,21 @@ fn parse_rules(value: &str) -> Result<BTreeMap<String, RetentionRule>> {
     Ok(rules)
 }
 
-pub(crate) fn configure(store: &mut Store) -> Result<Vec<String>> {
+pub(crate) fn configure(
+    store: &mut Store,
+    audit: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>> {
     match std::env::var("SPOOLTAIL_RETENTION") {
-        Ok(value) => store.configure_retention(
-            parse_rules(&value).context("invalid SPOOLTAIL_RETENTION")?,
-            now()?,
-        )?,
+        Ok(value) => {
+            let rules = parse_rules(&value).context("invalid SPOOLTAIL_RETENTION")?;
+            for (topic, rule) in &rules {
+                ensure!(
+                    rule.work_groups.is_none() || !audit.contains(topic),
+                    "audit-only topic {topic} cannot use work_groups"
+                );
+            }
+            store.configure_retention(rules, now()?)?;
+        }
         Err(std::env::VarError::NotPresent) => {}
         Err(error) => return Err(error).context("read SPOOLTAIL_RETENTION"),
     }
@@ -167,7 +182,13 @@ impl ArchiveBlock {
 
 pub(crate) async fn run(broker: Broker, topics: Vec<String>) {
     loop {
-        let mut progress = false;
+        let mut progress = match broker.run(|s| s.expire_metadata(now()?)).await {
+            Ok(more) => more,
+            Err(error) => {
+                eprintln!("metadata expiry failed: {error:#}");
+                false
+            }
+        };
         for topic in &topics {
             match sweep(&broker, topic).await {
                 Ok(changed) => progress |= changed,
@@ -213,13 +234,20 @@ async fn sweep(broker: &Broker, topic: &str) -> Result<bool> {
 }
 
 impl Store {
-    fn configure_retention(
+    pub(crate) fn configure_retention(
         &mut self,
         rules: BTreeMap<String, RetentionRule>,
         timestamp: i64,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for (topic, rule) in rules {
+            crate::lifecycle::configure(
+                &tx,
+                &topic,
+                rule.work_groups,
+                rule.dedup_for,
+                rule.checkpoint_for,
+            )?;
             tx.execute(
                 "INSERT INTO retention_policies VALUES (?,?,?,?,?)
                  ON CONFLICT(topic) DO UPDATE SET
@@ -338,7 +366,7 @@ impl Store {
                 .context("missing compressed archive block")?
                 .compressed
                 .len();
-            self.admit_disk_write(bytes as u64, false)?;
+            self.admit_maintenance(bytes as u64)?;
         }
         let tx = self.db.transaction()?;
         let block_id = if needs_blob {

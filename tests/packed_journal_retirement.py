@@ -12,7 +12,7 @@ from packed_journal_acceptance import (
     FIRST_PACK, FIRST_RAW, broker, event, kill, launch, query,
     wait_for, wait_for_cut,
 )
-from relayna_spooltail import ConflictError, CursorGapError
+from relayna_spooltail import ConflictError, CursorGapError, SettlementAction
 
 # Include signed floating zero so receipts preserve the original JSON equality rule.
 ITEMS = [{**event(i), "zero": -0.0} for i in range(72)]
@@ -92,8 +92,35 @@ async def completion_receipt(volume):
     print("PASS retired completion receipt retains its lease and offset after a partition move", flush=True)
 
 
+async def work_retirement(volume, mode):
+    groups = ["workers", "accounting"]
+    volume.mkdir()
+    async with broker(volume, mode, work_groups=groups) as (client, _):
+        offsets = [await client.publish("status", item) for item in ITEMS]
+        for group in groups:
+            for offset in offsets:
+                claim = await client.claim("status", group, lease_ms=60_000)
+                assert claim.record.offset == offset
+                await client.settle(claim, SettlementAction.ACK)
+    process = await launch(volume, mode, paused=False, retain_for="1s", packing=True,
+                           cut="retirement_committed")
+    try:
+        await wait_for_cut(process, "retirement_committed")
+        assert (volume / FIRST_PACK).exists()
+        assert query(volume, "SELECT COUNT(*) FROM leases JOIN retired_records USING(offset)") == [(0,)]
+    finally:
+        await kill(process)
+    async with broker(volume, mode) as (client, _):
+        assert not (volume / FIRST_PACK).exists()
+        assert await client.publish("status", ITEMS[0]) == offsets[0]
+        for group in groups:
+            assert await client.claim("status", group) is None
+    print(f"PASS {mode} completed work survives interrupted retirement without redelivery", flush=True)
+
+
 async def main(root):
     for mode in ("shared", "partitioned"):
+        await work_retirement(root / f"work-{mode}", mode)
         volume = root / mode
         offsets = await seed(volume, mode)
         for cut in ("retirement_committed", "retired_unlinked"):

@@ -136,6 +136,9 @@ class BrokerStats:
     archive_pending_records: int = 0
     retired_segments: int = 0
     packing_space_pauses: int = 0
+    disk_limit_bytes: int = 0
+    admission_available_bytes: int = 0
+    coordinator_reusable_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -793,6 +796,9 @@ class SpooltailClient:
             response.archive_pending_records,
             response.retired_segments,
             response.packing_space_pauses,
+            response.disk_limit_bytes,
+            response.admission_available_bytes,
+            response.coordinator_reusable_bytes,
         )
 
 

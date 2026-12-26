@@ -198,8 +198,8 @@ pub(crate) struct ClaimChoice {
     service: String,
 }
 
-// A lease row is never removed. Skip only the contiguous prefix of topic
-// records that already have one, regardless of its state. The remaining
+// Skip only the contiguous prefix of retired records and records with
+// leases, regardless of lease state. The remaining
 // deliveries come from the deadline index, including later redrives. This
 // disposable cursor is reconstructed lazily after a restart or task move.
 pub(crate) fn leased_prefix(
@@ -211,8 +211,9 @@ pub(crate) fn leased_prefix(
     let scope = partition.map_or(-1, i64::from);
     let (previous, last): (i64, i64) = db
         .prepare_cached(
-            "SELECT COALESCE((SELECT through_offset FROM work_prefix
+            "SELECT MAX(COALESCE((SELECT through_offset FROM work_prefix
                  WHERE topic=?1 AND name=?2 AND scope=?3),0),
+                    COALESCE((SELECT through_offset FROM work_lifecycle WHERE topic=?1),0)),
                     COALESCE((SELECT MAX(offset) FROM leases WHERE topic=?1 AND name=?2),0)",
         )?
         .query_row(params![topic, group, scope], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -223,6 +224,7 @@ pub(crate) fn leased_prefix(
     let query = format!(
         "SELECT r.offset FROM records r
          WHERE r.topic=?1 AND r.offset>?3 AND r.offset<=?4 AND {}
+             AND NOT EXISTS(SELECT 1 FROM retired_records x WHERE x.offset=r.offset)
              AND NOT EXISTS (SELECT 1 FROM leases l
                WHERE l.topic=?1 AND l.name=?2 AND l.offset=r.offset)
          ORDER BY r.offset LIMIT 1",
@@ -264,6 +266,7 @@ fn work_rows(partition: Option<u32>, stats: bool) -> String {
         "fresh AS (
              SELECT r.offset,r.task,r.work_partition,0 AS generation,NULL AS state,NULL AS visible_at,0 AS deferred
              FROM records r WHERE r.topic=?1 AND r.offset>?4 AND {filter}
+             AND NOT EXISTS(SELECT 1 FROM retired_records x WHERE x.offset=r.offset)
              AND NOT EXISTS(SELECT 1 FROM leases l WHERE l.topic=?1 AND l.name=?2 AND l.offset=r.offset)
          ), timed AS (
              SELECT r.offset,r.task,r.work_partition,l.generation,l.state,l.visible_at,l.deferred
@@ -439,6 +442,7 @@ impl Store {
         self.ensure_writable()?;
         identifier(topic)?;
         identifier(group)?;
+        crate::lifecycle::check_group(&self.db, topic, group)?;
         if self.audit_only.contains(topic) {
             return Err(Problem::Invalid("audit-only topics have no work queues".into()).into());
         }
@@ -505,6 +509,7 @@ impl Store {
         if let Some(owner) = owner {
             identifier(owner)?;
         }
+        crate::lifecycle::check_group(&self.db, topic, group)?;
         if self.audit_only.contains(topic) {
             return Err(Problem::Invalid("audit-only topics have no work queues".into()).into());
         }

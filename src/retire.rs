@@ -1,4 +1,4 @@
-//! Payload retirement for explicitly audit-only topics.
+//! Payload retirement for audit-only and explicitly bounded work topics.
 use crate::{
     Broker, Frame, Problem, Store, identifier,
     journal::{Address, partition_dir, segment_path},
@@ -32,14 +32,27 @@ pub fn init(db: &Connection) -> Result<BTreeSet<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn configure(store: &mut Store) -> Result<bool> {
+pub fn audit_topics() -> Result<BTreeSet<String>> {
     let configured = match std::env::var("SPOOLTAIL_RETIRE_AUDIT_TOPICS") {
         Ok(value) => serde_json::from_str::<BTreeSet<String>>(&value)?,
         Err(std::env::VarError::NotPresent) => BTreeSet::new(),
         Err(error) => return Err(error.into()),
     };
+    Ok(configured)
+}
+
+pub fn configure(store: &mut Store, configured: BTreeSet<String>) -> Result<bool> {
     store.enable_retirement(configured)?;
-    Ok(!store.audit_only.is_empty())
+    let work: bool =
+        store
+            .db
+            .query_row("SELECT EXISTS(SELECT 1 FROM work_lifecycle)", [], |row| {
+                row.get(0)
+            })?;
+    if work {
+        store.ensure_segment_index()?;
+    }
+    Ok(work || !store.audit_only.is_empty())
 }
 
 fn fingerprint(event: &Value) -> Result<ring::digest::Digest> {
@@ -127,7 +140,8 @@ impl Store {
             );
             let has_work = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM leases WHERE topic=?1)
-                     OR EXISTS(SELECT 1 FROM registered_queues WHERE topic=?1)",
+                     OR EXISTS(SELECT 1 FROM registered_queues WHERE topic=?1)
+                     OR EXISTS(SELECT 1 FROM work_lifecycle WHERE topic=?1)",
                 [topic],
                 |r| r.get::<_, bool>(0),
             )?;
@@ -154,6 +168,11 @@ impl Store {
         let Some((partition, saved, receipt)) = receipt else {
             return Ok(None);
         };
+        if saved.is_empty() {
+            return Err(
+                Problem::Conflict("deduplication window expired for retired event".into()).into(),
+            );
+        }
         if saved.as_slice() != fingerprint(&frame.event)?.as_ref() {
             return Err(
                 Problem::Conflict("event_id already used with different content".into()).into(),
@@ -175,6 +194,7 @@ impl Store {
     }
 
     pub fn retire_one(&mut self, timestamp: i64) -> Result<Option<(std::path::PathBuf, u64)>> {
+        self.ensure_writable()?;
         // A segment must have only expired, nonclaimable rows. A row still present
         // in the audit index pins the whole file, even after its age limit.
         let candidates = self
@@ -188,9 +208,16 @@ impl Store {
                LEFT JOIN floors AS f ON f.topic=r.topic
                LEFT JOIN archive_records AS a ON a.offset=r.offset
                WHERE r.partition=s.partition AND r.segment=s.segment
-                 AND (t.topic IS NULL OR p.paused IS NOT 0 OR f.first_offset IS NULL
+                 AND (p.paused IS NOT 0 OR f.first_offset IS NULL
                       OR r.offset>=f.first_offset OR a.offset IS NOT NULL
-                      OR EXISTS(SELECT 1 FROM leases AS l WHERE l.topic=r.topic))
+                      OR (t.topic IS NOT NULL AND EXISTS(SELECT 1 FROM leases l WHERE l.topic=r.topic))
+                      OR (t.topic IS NULL AND (
+                          NOT EXISTS(SELECT 1 FROM delivery_groups g WHERE g.topic=r.topic)
+                          OR EXISTS(SELECT 1 FROM delivery_groups g WHERE g.topic=r.topic
+                              AND NOT EXISTS(SELECT 1 FROM leases l WHERE l.topic=r.topic
+                                  AND l.name=g.name AND l.offset=r.offset AND l.state='done'))
+                          OR EXISTS(SELECT 1 FROM leases l WHERE l.topic=r.topic AND l.offset=r.offset
+                                AND l.state<>'done'))))
              ) ORDER BY s.partition,s.segment",
             )?
             .query_map([], |row| {
@@ -307,6 +334,7 @@ impl Store {
                 ])?;
             }
         }
+        crate::lifecycle::compact_segment(&tx, partition, i64::try_from(segment)?, timestamp)?;
         // Zero-length manifest entries are durable tombstones. Segment IDs are never reused.
         tx.execute(
             "UPDATE packed_segments SET raw_len=0 WHERE partition=? AND segment=?",

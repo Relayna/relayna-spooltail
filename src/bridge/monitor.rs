@@ -46,6 +46,13 @@ impl Profiles {
                 params![service, p.namespace, p.prefix(service)],
             )?;
         }
+        db.execute_batch(
+            "CREATE TEMP TRIGGER bridge_delete AFTER DELETE ON bridge_checkpoints BEGIN
+              DELETE FROM bridge_runs WHERE (service,task) IN
+              (SELECT service,substr(OLD.key,length(prefix)+1) FROM bridge_routes
+               WHERE namespace=OLD.namespace AND substr(OLD.key,1,length(prefix))=prefix);
+            END;",
+        )?;
         let project = "INSERT INTO bridge_runs SELECT service,task,phase,deadline,poll_at,polls,progress,sequence FROM bridge_display";
         db.execute(project, [])?;
         for op in ["INSERT", "UPDATE"] {

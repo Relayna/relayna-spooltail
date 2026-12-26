@@ -251,8 +251,12 @@ pub(crate) async fn metrics(State(b): State<Broker>) -> Result<Response, ApiErro
     let Ok(_guard) = b.telemetry.scrape.try_lock() else {
         return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
     };
+    // A fresh or capacity-blocked broker may have served only probes so far.
+    // Prometheus rejects a histogram family without any observations.
+    let mut families = b.telemetry.latency.collect();
+    families.retain(|family| !family.get_metric().is_empty());
     let mut text = TextEncoder::new()
-        .encode_to_string(&b.telemetry.latency.collect())
+        .encode_to_string(&families)
         .map_err(anyhow::Error::from)?;
     let (disk, total) = b.stats_with_volume().await?;
     let queues = operations::queue_stats(&b).await?;
@@ -270,6 +274,12 @@ pub(crate) async fn metrics(State(b): State<Broker>) -> Result<Response, ApiErro
         ("disk_free_bytes", disk.free_bytes),
         ("disk_total_bytes", total),
         ("disk_reserve_bytes", disk.disk_reserve_bytes),
+        ("disk_limit_bytes", disk.disk_limit_bytes),
+        ("admission_available_bytes", disk.admission_available_bytes),
+        (
+            "coordinator_reusable_bytes",
+            disk.coordinator_reusable_bytes,
+        ),
         ("raw_journal_bytes", disk.raw_journal_bytes),
         ("packed_journal_bytes", disk.packed_journal_bytes),
         ("recovered_frames", disk.recovered_frames),

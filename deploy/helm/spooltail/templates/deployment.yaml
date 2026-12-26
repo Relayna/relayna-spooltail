@@ -61,6 +61,22 @@ spec:
               value: {{ .Values.drainSeconds | default 20 | quote }}
             - name: SPOOLTAIL_DISK_RESERVE_BYTES
               value: {{ .Values.diskReserveBytes | default "0" | quote }}
+            - name: SPOOLTAIL_DISK_LIMIT_BYTES
+              value: {{ .Values.diskLimitBytes | default "0" | quote }}
+            {{- if .Values.packSealed }}
+            - name: SPOOLTAIL_PACK_SEALED
+              value: "1"
+            - name: SPOOLTAIL_PACK_MIN_AGE_SECS
+              value: {{ .Values.packMinAgeSeconds | quote }}
+            {{- end }}
+            {{- with .Values.retention }}
+            - name: SPOOLTAIL_RETENTION
+              value: {{ . | toJson | quote }}
+            {{- end }}
+            {{- with .Values.retireAuditTopics }}
+            - name: SPOOLTAIL_RETIRE_AUDIT_TOPICS
+              value: {{ . | toJson | quote }}
+            {{- end }}
             {{- if .Values.requestLog }}
             - name: SPOOLTAIL_REQUEST_LOG
               value: "1"

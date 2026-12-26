@@ -10,6 +10,7 @@ mod feedback;
 mod grpc;
 mod http_errors;
 mod journal;
+mod lifecycle;
 mod live;
 mod operations;
 mod packing;
@@ -225,7 +226,7 @@ async fn publish_frame(
                     store.task_partition(&task)?;
                 }
                 if !cancellation
-                    && store.space.reserve > 0
+                    && (store.space.reserve > 0 || store.space.limit > 0)
                     && frame.completion.is_none()
                     && store.existing_event(&frame)?.is_none()
                 {
@@ -834,6 +835,10 @@ Environment
   SPOOLTAIL_GRPC_TLS_KEY     PEM private key
   SPOOLTAIL_GRPC_CHECKPOINT_KEYS_FILE  Private checkpoint namespace tokens (TLS only)
   SPOOLTAIL_BRIDGE_PROFILES_FILE  Optional service limits, dashboard data and signed wake hooks
+  SPOOLTAIL_PACK_SEALED      Set to 1 to compress sealed journal segments
+  SPOOLTAIL_DISK_RESERVE_BYTES  Free space reserved for ongoing work (default 0)
+  SPOOLTAIL_DISK_LIMIT_BYTES  Volume usage limit for new work (default 0, disabled)
+  SPOOLTAIL_RETENTION        JSON topic policies for archive and work retirement
   SPOOLTAIL_DRAIN_SECS       Shutdown grace period in seconds (default 20)
   SPOOLTAIL_REQUEST_LOG      Set to 1 for redacted JSON request logs
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT  Optional HTTP/protobuf trace endpoint
@@ -906,9 +911,10 @@ async fn main() -> Result<()> {
         Err(error) => return Err(error).context("read SPOOLTAIL_INDEX_BATCH_SIZE"),
     }
     store.space = space::Space::configure()?;
-    let retention_topics = retention::configure(&mut store)?;
+    let audit_topics = retire::audit_topics()?;
+    let retention_topics = retention::configure(&mut store, &audit_topics)?;
     let pack_min_age = packing::configure(&mut store)?;
-    let retire = retire::configure(&mut store)?;
+    let retire = retire::configure(&mut store, audit_topics)?;
     let dashboard = operations::enabled()?;
     if dashboard {
         operations::init(&mut store)?;

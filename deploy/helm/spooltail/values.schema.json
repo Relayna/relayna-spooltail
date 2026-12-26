@@ -1,9 +1,34 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
+  "definitions": {
+    "duration": {"type": "string", "pattern": "^[1-9][0-9]*[smhd]$"},
+    "names": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+  },
   "properties": {
     "drainSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
     "diskReserveBytes": {"type": "string", "pattern": "^[0-9]{1,19}$"},
+    "diskLimitBytes": {"$ref": "#/properties/diskReserveBytes"},
+    "packSealed": {"type": "boolean"},
+    "packMinAgeSeconds": {"type": "integer", "minimum": 0},
+    "retireAuditTopics": {"$ref": "#/definitions/names"},
+    "retention": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["hot_for", "retain_for"],
+        "additionalProperties": false,
+        "properties": {
+          "hot_for": {"$ref": "#/definitions/duration"},
+          "retain_for": {"$ref": "#/definitions/duration"},
+          "paused": {"type": "boolean"},
+          "work_groups": {"allOf": [{"$ref": "#/definitions/names"}], "minItems": 1},
+          "dedup_for": {"$ref": "#/definitions/duration"},
+          "checkpoint_for": {"$ref": "#/definitions/duration"}
+        },
+        "dependencies": {"dedup_for": ["work_groups"], "checkpoint_for": ["work_groups"]}
+      }
+    },
     "requestLog": {"type": "boolean"},
     "tracesEndpoint": {"type": "string", "pattern": "^$|^http://[^/ ?#@]+/[^ ?#]*$"},
     "brokerAccess": {"type": "boolean"},

@@ -4,6 +4,7 @@
 # ///
 """Test the rendered Helm deployment without cluster credentials."""
 
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -141,6 +142,28 @@ class HelmDeployment(unittest.TestCase):
         self.assertEqual(env["SPOOLTAIL_DASHBOARD"], "1")
         self.assertEqual(pod["containers"][0]["startupProbe"]["failureThreshold"], 400)
 
+    def test_storage_policy_on_existing_volume(self):
+        _, _, defaults = self.render()
+        self.assertNotIn("SPOOLTAIL_RETENTION", defaults)
+        self.assertNotIn("SPOOLTAIL_PACK_SEALED", defaults)
+        self.assertEqual(defaults["SPOOLTAIL_DISK_LIMIT_BYTES"], "0")
+        retention = {
+            "jobs": {"hot_for": "1h", "retain_for": "2d", "work_groups": ["a", "b"],
+                     "dedup_for": "3d", "checkpoint_for": "1d"},
+            "status": {"hot_for": "1d", "retain_for": "30d"},
+        }
+        _, _, env = self.render(
+            "--set-string", "persistence.existingClaim=restored,diskLimitBytes=8589934592",
+            "--set", "packSealed=true,packMinAgeSeconds=0,retireAuditTopics[0]=status",
+            "--set-json", "retention=" + json.dumps(retention),
+            external=True, claim="restored",
+        )
+        self.assertEqual(env["SPOOLTAIL_DISK_LIMIT_BYTES"], "8589934592")
+        self.assertEqual(env["SPOOLTAIL_PACK_SEALED"], "1")
+        self.assertEqual(env["SPOOLTAIL_PACK_MIN_AGE_SECS"], "0")
+        self.assertEqual(json.loads(env["SPOOLTAIL_RETENTION"]), retention)
+        self.assertEqual(json.loads(env["SPOOLTAIL_RETIRE_AUDIT_TOPICS"]), ["status"])
+
     def test_bridge_secret_enables_tls_and_mounts_only_required_files(self):
         result = template("--set-string", "bridgeSecretName=bridge-credentials")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -218,6 +241,9 @@ class HelmDeployment(unittest.TestCase):
             ("--set", "brokerAccess=true"),
             ("--set", "drainSeconds=0"),
             ("--set", "drainSeconds=3601"),
+            ("--set-string", "diskLimitBytes=-1"),
+            ("--set", "packMinAgeSeconds=-1"),
+            ("--set", "retention.jobs.dedup_for=2d,retention.jobs.hot_for=1d,retention.jobs.retain_for=2d"),
             ("--set-string", "diskReserveBytes=-1"),
             ("--set-string", "tracesEndpoint=invalid"),
             ("--set-string", "replicaClaim=snapshots"),
