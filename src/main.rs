@@ -124,7 +124,7 @@ impl Broker {
     }
 }
 
-type Reply = Result<Json<Value>, ApiError>;
+type Reply<T = Value> = Result<Json<T>, ApiError>;
 type Parts = Path<(String, String)>;
 
 #[derive(Default, Deserialize)]
@@ -345,22 +345,20 @@ fn finish_publish(
     ready.notify_all();
     result
 }
-async fn latest(State(b): State<Broker>, Path((topic, task)): Parts) -> Reply {
-    Ok(Json(json!(b.run(move |s| s.latest(&topic, &task)).await?)))
+async fn latest(State(b): State<Broker>, Path((topic, task)): Parts) -> Reply<store::Record> {
+    Ok(Json(b.run(move |s| s.latest(&topic, &task)).await?))
 }
 async fn history(
     State(b): State<Broker>,
     Path((topic, task)): Parts,
     Query(q): Query<Resume>,
-) -> Reply {
-    Ok(Json(json!(
-        b.history_page(move |s| s.page(
-            &topic,
-            &task,
-            s.resolve(&topic, &task, q.after.as_deref())?
-        ))
-        .await?
-    )))
+) -> Reply<Vec<store::Record>> {
+    Ok(Json(
+        b.history_page(move |s| {
+            s.page(&topic, &task, s.resolve(&topic, &task, q.after.as_deref())?)
+        })
+        .await?,
+    ))
 }
 
 fn failure(error: anyhow::Error) -> Arc<Delivery> {

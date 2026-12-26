@@ -7,6 +7,39 @@ fn record(id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn task_reads_serialize_the_same_record_after_a_new_append() -> Result<()> {
+    use axum::body::to_bytes;
+
+    let dir = tempdir()?;
+    let broker = Broker::new(Store::open(dir.path())?);
+    let scope = || Path(("status".into(), "T7".into()));
+    for id in ["E41", "E42"] {
+        let offset = broker.run(move |s| s.append("status", record(id))).await?;
+        let response = latest(State(broker.clone()), scope())
+            .await
+            .map_err(|e| e.0)?
+            .into_response();
+        let bytes = to_bytes(response.into_body(), 4096).await?;
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body, json!({"offset":offset,"event":record(id)}));
+    }
+    let response = history(
+        State(broker),
+        scope(),
+        Query(Resume {
+            after: Some("E41".into()),
+        }),
+    )
+    .await
+    .map_err(|e| e.0)?
+    .into_response();
+    let bytes = to_bytes(response.into_body(), 4096).await?;
+    let page: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(page, json!([{"offset":2,"event":record("E42")}]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelled_history_keeps_its_slot_until_the_blocking_read_finishes() -> Result<()> {
     let dir = tempdir()?;
     let broker = Broker::new(Store::open(dir.path())?);
