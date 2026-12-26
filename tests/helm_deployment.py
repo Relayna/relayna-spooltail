@@ -213,6 +213,15 @@ class HelmDeployment(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("separate", result.stderr)
 
+    def test_feedback_wakes_are_opt_in(self):
+        for flags in [(), ("--set", "wakeDeferred=true")]:
+            result = template(*flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            docs = {obj["kind"]: obj for obj in yaml.safe_load_all(result.stdout)}
+            [broker] = docs["Deployment"]["spec"]["template"]["spec"]["containers"]
+            env = {item["name"]: item["value"] for item in broker["env"]}
+            self.assertEqual(env.get("SPOOLTAIL_WAKE_DEFERRED"), "1" if flags else None)
+
     def test_production_profile_requires_credentials_and_preserves_data(self):
         profile = ("-f", CHART / "values-production.yaml")
         self.assertNotEqual(template(*profile).returncode, 0)
@@ -317,6 +326,7 @@ class HelmDeployment(unittest.TestCase):
             ("--set-string", "tracesEndpoint=invalid"),
             ("--set-string", "replicaClaim=snapshots"),
             ("--set-string", "dashboard.enabled=false"),
+            ("--set-string", "wakeDeferred=false"),
             ("--set-string", "persistence.keep=false"),
             ("--set-string", "persistence.existingClaim=wrong/name"),
             ("--set", "startupFailureThreshold=0"),

@@ -92,6 +92,10 @@ spec:
             - name: SPOOLTAIL_RETIRE_AUDIT_TOPICS
               value: {{ . | toJson | quote }}
             {{- end }}
+            {{- if .Values.wakeDeferred }}
+            - name: SPOOLTAIL_WAKE_DEFERRED
+              value: "1"
+            {{- end }}
             {{- if .Values.requestLog }}
             - name: SPOOLTAIL_REQUEST_LOG
               value: "1"

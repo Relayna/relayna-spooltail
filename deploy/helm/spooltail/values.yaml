@@ -59,6 +59,8 @@ packSealed: false
 packMinAgeSeconds: 3600
 retention: {}
 retireAuditTopics: []
+# Wake parked tasks on feedback or cancellation for matching service topics.
+wakeDeferred: false
 requestLog: false
 # Full HTTP/protobuf URL of a trusted collector, including /v1/traces.
 tracesEndpoint: ""

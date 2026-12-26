@@ -32,6 +32,16 @@ from .client import (
     SubscriptionError,
     WorkStats,
 )
+from .execution import (
+    EffectRejected,
+    OutcomeUnknown,
+    ReplayError,
+    RetryPolicy,
+    Task,
+    TaskContext,
+    TaskWorker,
+    task,
+)
 from .replay import NumericBatch, NumericRow
 from .webhook import bridge_wake_request
 
@@ -49,12 +59,16 @@ __all__ = [
     "DeadLetter",
     "DeadLetterSummary",
     "Delivery",
+    "EffectRejected",
     "FeedbackPendingError",
     "Lease",
     "NumericBatch",
     "NumericRow",
+    "OutcomeUnknown",
     "Record",
     "ReplayBatch",
+    "ReplayError",
+    "RetryPolicy",
     "SettlementAction",
     "SpooltailCheckpointStore",
     "SpooltailClient",
@@ -65,6 +79,10 @@ __all__ = [
     "StreamLag",
     "StreamMembership",
     "SubscriptionError",
+    "Task",
+    "TaskContext",
+    "TaskWorker",
     "WorkStats",
     "bridge_wake_request",
+    "task",
 ]

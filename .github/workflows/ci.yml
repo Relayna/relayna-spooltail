@@ -138,6 +138,7 @@ jobs:
           coverage run --branch --source=relayna_spooltail --omit='*/_wire/*' tests/python_sdk_acceptance.py
           coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/replay_sdk_acceptance.py
           coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/bridge_acceptance.py
+          coverage run --append --branch --source=relayna_spooltail --omit='*/_wire/*' tests/execution_acceptance.py
           coverage xml -o coverage/python.xml
           printf '\n## Python SDK coverage\n\n' >> "$GITHUB_STEP_SUMMARY"
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
