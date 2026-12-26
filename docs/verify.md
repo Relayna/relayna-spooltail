@@ -100,10 +100,10 @@ JSON output reports nearest-rank wake percentiles from client dispatch to receip
 
 ## Bridge and packed journal recovery
 
-These suites use a dedicated broker build with fault hooks. Use a disposable development environment with permission to mount local disk images. Stop if you cannot isolate the test filesystem. Build the normal release binary first. Keep it available for the clean restart after each injected crash.
+These suites use a dedicated broker build with fault hooks. Use a disposable development environment with permission to mount local disk images. Stop if you cannot isolate the test filesystem. Build the normal release binary first. Keep it available for the clean restart after each injected crash. The command below reuses Cargo’s release dependencies. Cargo tracks the feature change and writes the fault binary to a separate target directory.
 
 ```sh
-cargo build --release --locked --target-dir target/fault --features pack-fault-injection
+CARGO_BUILD_BUILD_DIR="$PWD/target" cargo build --release --locked --target-dir target/fault --features pack-fault-injection
 export SPOOLTAIL_PACK_TEST_BROKER="$PWD/target/fault/release/spooltail"
 uv run --project python --locked --no-editable python tests/bridge_crash.py
 uv run --project python --locked python tests/packed_journal_acceptance.py
