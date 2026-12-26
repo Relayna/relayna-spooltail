@@ -187,6 +187,9 @@ jobs:
           uv run --project python --locked --no-editable --extra numpy --with . python tests/replay_sdk_acceptance.py --native
 
       - name: Build fault-injection broker separately
+        # Reuse release dependencies while keeping the fault binary out of target/release.
+        env:
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
         run: |
           cargo build --target-dir target/fault --release --locked --features pack-fault-injection
           echo "SPOOLTAIL_PACK_TEST_BROKER=$PWD/target/fault/release/spooltail" >> "$GITHUB_ENV"

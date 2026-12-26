@@ -26,6 +26,8 @@ cargo test --locked --all-features
 
 Use [verification](docs/verify.md) for client, dashboard, replay and crash
 tests. Keep fault-injection builds separate from normal broker runs.
+Run Cargo checks in sequence within a checkout to avoid lock contention.
+Reuse the normal release broker across acceptance suites for the same revision.
 
 ## Tstack skills
 
