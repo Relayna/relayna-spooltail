@@ -344,7 +344,9 @@ mod tests {
         for _ in 0..2 {
             let b = broker.clone();
             jobs.spawn(async move {
-                b.claim_work("work".into(), "workers".into(), 40, None, 2000)
+                // Allow for a slow commit. This test needs the lease to expire after
+                // delivery, while the sibling is still waiting for work.
+                b.claim_work("work".into(), "workers".into(), 500, None, 5_000)
                     .await
             });
         }
